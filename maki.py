@@ -1,5 +1,6 @@
 import json
 import os
+import shlex
 import shutil
 import tempfile
 import urllib.error
@@ -10,7 +11,7 @@ from pathlib import Path
 from config import ROOT
 from display import command_line, fail, log, log_prompt
 from errors import TaskFailure
-from gitops import run
+from gitops import model_trailer, run
 
 ALL_TOOLS = "index webfetch websearch bash batch grep glob skill question todo_write read write edit multiedit edit_lines memory task_stop task_message task code_execution view_image list".split()
 PROFILES = {
@@ -75,9 +76,26 @@ class Maki:
             if source_thinking.is_file():
                 self.thinking = source_thinking.read_text(encoding="utf-8").strip() or None
                 shutil.copyfile(source_thinking, state_dir / "thinking")
+        hooks = Path(self._tmp.name) / "hooks"
+        hooks.mkdir()
+        hook = hooks / "prepare-commit-msg"
+        hook.write_text(
+            "#!/bin/sh\n"
+            'message="$1"\n'
+            f"trailer={shlex.quote(model_trailer(self.model))}\n"
+            'if ! grep -Fqx "$trailer" "$message"; then\n'
+            '    git interpret-trailers --in-place --trailer "$trailer" "$message"\n'
+            "fi\n",
+            encoding="utf-8",
+        )
+        hook.chmod(0o755)
         self.env = os.environ.copy()
         self.env["XDG_STATE_HOME"] = str(state_root)
         self.env.pop("OPENROUTER_API_KEY", None)
+        config_count = int(self.env.get("GIT_CONFIG_COUNT", "0"))
+        self.env[f"GIT_CONFIG_KEY_{config_count}"] = "core.hooksPath"
+        self.env[f"GIT_CONFIG_VALUE_{config_count}"] = str(hooks)
+        self.env["GIT_CONFIG_COUNT"] = str(config_count + 1)
         log(f"maki: model={self.model or 'default'}, thinking={self.thinking or 'default'}")
         return self
 

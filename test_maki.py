@@ -32,8 +32,18 @@ class MakiStateTests(unittest.TestCase):
                         json.loads((state / "auth" / "openrouter.json").read_text())["api_key"],
                         "from-maki",
                     )
+                    hooks = Path(runtime.env["GIT_CONFIG_VALUE_0"])
+                    hook = hooks / "prepare-commit-msg"
+                    self.assertEqual(runtime.env["GIT_CONFIG_KEY_0"], "core.hooksPath")
+                    self.assertTrue(hook.is_file())
+                    self.assertTrue(os.access(hook, os.X_OK))
+                    self.assertIn(
+                        "Co-authored-by: maki@saved-model <maki@saved-model>",
+                        hook.read_text(),
+                    )
                     state_path = Path(runtime.env["XDG_STATE_HOME"])
             self.assertFalse(state_path.exists())
+            self.assertFalse(hooks.exists())
 
 
 if __name__ == "__main__":

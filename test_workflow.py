@@ -130,6 +130,45 @@ class CommitCoAuthorTests(unittest.TestCase):
             "Co-authored-by: maki@qwen4-35b-a3b-ud-iq4_xs <maki@qwen4-35b-a3b-ud-iq4_xs>", commit
         )
 
+    def test_model_commit_without_trailer_is_tagged_before_merge(self):
+        with tempfile.TemporaryDirectory() as directory:
+            worktree = Path(directory)
+            (worktree / "Cargo.toml").write_text("[package]\n")
+            commands = []
+
+            def fake_git(*args, cwd=None, check=True):
+                commands.append(["git", *args])
+                if args[:2] == ("log", "--format=%B%x00"):
+                    return SimpleNamespace(
+                        returncode=0,
+                        stdout="Implement the task\n\0",
+                        stderr="",
+                    )
+                if args[:2] == ("diff", "--cached"):
+                    return SimpleNamespace(returncode=0, stdout="", stderr="")
+                return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+            with (
+                patch.object(workflow, "check_base_branch"),
+                patch.object(workflow, "spec_changes", return_value=[]),
+                patch.object(workflow, "git", side_effect=fake_git),
+                patch.object(gitops, "git", side_effect=fake_git),
+                patch.object(
+                    workflow, "run", return_value=SimpleNamespace(returncode=0, stdout="", stderr="")
+                ),
+                patch.object(tasks, "save_todo"),
+                patch.object(tasks, "commit_todo"),
+                patch.object(maki, "MAKI", SimpleNamespace(model="llama-cpp/qwen4-35b-a3b-ud-iq4_xs")),
+            ):
+                workflow.finalize("task", worktree, "task/branch", "master", deque(), [])
+
+        rebase = next(cmd for cmd in commands if cmd[1] == "rebase")
+        self.assertIn("git commit --amend --no-edit --trailer", " ".join(rebase))
+        self.assertIn(
+            "Co-authored-by: maki@qwen4-35b-a3b-ud-iq4_xs <maki@qwen4-35b-a3b-ud-iq4_xs>",
+            " ".join(rebase),
+        )
+
 
 class ExecuteAndReviewTests(unittest.TestCase):
     def test_proof_gate_failure_is_retried_with_feedback(self):

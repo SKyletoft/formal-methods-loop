@@ -85,7 +85,9 @@ class TodoCommitTests(unittest.TestCase):
             )
             commit = next(cmd for cmd in commands if cmd[1] == "commit")
             self.assertIn("todo: 1 pending, 1 done", commit)
-            self.assertIn("Co-authored-by: formal-methods-loop <formal-methods-loop>", commit)
+            self.assertIn(
+                "Co-authored-by: formal-methods-loop <formal-methods-loop@example.com>", commit
+            )
 
     def test_unchanged_todo_is_not_committed(self):
         with tempfile.TemporaryDirectory() as directory:

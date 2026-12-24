@@ -1,5 +1,6 @@
 import hashlib
 import os
+import shlex
 import subprocess
 
 from config import ROOT, TODO, WORKTREES
@@ -183,6 +184,19 @@ def ensure_worktree_unchanged(worktree, before, label):
         raise TaskFailure(f"{label} review modified files in {worktree}; reviews must be read-only")
 
 
+def ensure_commit_trailers(worktree, base_branch, trailer):
+    logged = git("log", "--format=%B%x00", f"{base_branch}..HEAD", cwd=worktree)
+    bodies = [body.strip("\n") for body in logged.stdout.split("\0") if body.strip("\n")]
+    if all(trailer in body.splitlines() for body in bodies):
+        return
+    quoted = shlex.quote(trailer)
+    command = (
+        f"git log -1 --format=%B | grep -Fqx {quoted}"
+        f" || git commit --amend --no-edit --trailer {quoted}"
+    )
+    git("rebase", base_branch, "--exec", command, cwd=worktree)
+
+
 def cargo_manifest(worktree):
     for candidate in (worktree / "Cargo.toml", worktree / "backend" / "Cargo.toml"):
         if candidate.is_file():
@@ -194,14 +208,17 @@ def cargo_manifest(worktree):
     return candidates[0] if candidates else None
 
 
-def co_author_trailer():
-    import maki
-
-    model = maki.MAKI.model if maki.MAKI is not None else None
+def model_trailer(model):
     name = model.rsplit("/", 1)[-1] if model else "default"
     email = f"maki@{name}"
     return f"Co-authored-by: {email} <{email}>"
 
 
+def co_author_trailer():
+    import maki
+
+    return model_trailer(maki.MAKI.model if maki.MAKI is not None else None)
+
+
 def loop_trailer():
-    return "Co-authored-by: formal-methods-loop <formal-methods-loop>"
+    return "Co-authored-by: formal-methods-loop <formal-methods-loop@example.com>"

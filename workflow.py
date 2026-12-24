@@ -11,6 +11,7 @@ from gitops import (
     co_author_trailer,
     commit_if_staged,
     current_branch,
+    ensure_commit_trailers,
     ensure_worktree,
     ensure_worktree_unchanged,
     git,
@@ -120,7 +121,9 @@ def finalize(task, worktree, branch, base_branch, todo, done):
     )
     if result.returncode != 0:
         raise TaskFailure(f"cargo fmt failed:\n{result.stderr or result.stdout}")
-    commit_if_staged((), ["-A"], f"task: {task}", co_author_trailer(), cwd=worktree)
+    trailer = co_author_trailer()
+    commit_if_staged((), ["-A"], f"task: {task}", trailer, cwd=worktree)
+    ensure_commit_trailers(worktree, base_branch, trailer)
     check_base_branch(base_branch)
     merged = git("merge", "--ff-only", branch, cwd=ROOT, check=False)
     if merged.returncode != 0:
