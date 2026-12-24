@@ -12,25 +12,29 @@
 				devBuildInputs = with pkgs; [ python3 git ];
 				custom-agda = pkgs.agda.withPackages (p: with p; [ standard-library ]);
 
+				sources = pkgs.lib.fileset.unions [
+					./loop.py ./config.py ./errors.py ./prompts.py ./display.py
+					./maki.py ./gitops.py ./agda.py ./tasks.py ./workflow.py
+				];
+				all = pkgs.lib.fileset.unions [
+					sources
+					./test_loop.py ./test_display.py ./test_maki.py ./test_gitops.py
+					./test_agda.py ./test_tasks.py ./test_workflow.py
+				];
+				src = pkgs.lib.fileset.toSource { root = ./.; fileset = sources; };
+				testsSrc = pkgs.lib.fileset.toSource { root = ./.; fileset = all; };
+
 				loop = pkgs.writeShellApplication {
 					name = "fmloop";
 					runtimeInputs = [ pkgs.python3 pkgs.git ];
 					text = ''
-						exec ${pkgs.python3}/bin/python3 ${./loop.py} "$@"
+						exec ${pkgs.python3}/bin/python3 ${src}/loop.py "$@"
 					'';
 				};
 
 				tests = pkgs.runCommand "fmloop-tests" {
 					nativeBuildInputs = [ pkgs.python3 ];
-					src = pkgs.lib.fileset.toSource {
-						root = ./.;
-						fileset = pkgs.lib.fileset.unions [
-							./loop.py ./config.py ./errors.py ./prompts.py ./display.py
-							./maki.py ./gitops.py ./agda.py ./tasks.py ./workflow.py
-							./test_loop.py ./test_display.py ./test_maki.py ./test_gitops.py
-							./test_agda.py ./test_tasks.py ./test_workflow.py
-						];
-					};
+					src = testsSrc;
 				} ''
 					cd $src
 					python3 -m unittest discover -v
