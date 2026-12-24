@@ -10,6 +10,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
+import agda
 import gitops
 import loop
 import maki
@@ -316,7 +317,7 @@ class ProofSpecGateTests(unittest.TestCase):
             ),
         })
         self.assertEqual(
-            loop.proof_spec_violations(worktree, ["backend/ImplProofs.agda"]), []
+            agda.proof_spec_violations(worktree, ["backend/ImplProofs.agda"]), []
         )
 
     def test_unrelated_proof_is_rejected(self):
@@ -330,7 +331,7 @@ class ProofSpecGateTests(unittest.TestCase):
                 "unrelated = Set\n"
             ),
         })
-        violations = loop.proof_spec_violations(worktree, ["backend/ImplProofs.agda"])
+        violations = agda.proof_spec_violations(worktree, ["backend/ImplProofs.agda"])
         self.assertEqual(len(violations), 1)
         self.assertIn("unrelated", violations[0])
 
@@ -349,7 +350,7 @@ class ProofSpecGateTests(unittest.TestCase):
             ),
         })
         self.assertEqual(
-            loop.proof_spec_violations(worktree, ["backend/ImplProofs.agda"]), []
+            agda.proof_spec_violations(worktree, ["backend/ImplProofs.agda"]), []
         )
 
     def test_transitive_helpers_are_allowed(self):
@@ -370,7 +371,7 @@ class ProofSpecGateTests(unittest.TestCase):
             ),
         })
         self.assertEqual(
-            loop.proof_spec_violations(worktree, ["backend/ImplProofs.agda"]), []
+            agda.proof_spec_violations(worktree, ["backend/ImplProofs.agda"]), []
         )
 
     def test_unused_helper_is_rejected(self):
@@ -387,7 +388,7 @@ class ProofSpecGateTests(unittest.TestCase):
                 "account-handle account = handle account\n"
             ),
         })
-        violations = loop.proof_spec_violations(worktree, ["backend/ImplProofs.agda"])
+        violations = agda.proof_spec_violations(worktree, ["backend/ImplProofs.agda"])
         self.assertEqual(len(violations), 1)
         self.assertIn("unused-helper", violations[0])
 
@@ -401,7 +402,7 @@ class ProofSpecGateTests(unittest.TestCase):
                 "unrelated = Set\n"
             ),
         })
-        violations = loop.proof_spec_violations(worktree, ["backend/ImplProofs.agda"])
+        violations = agda.proof_spec_violations(worktree, ["backend/ImplProofs.agda"])
         self.assertEqual(len(violations), 1)
         self.assertIn("unrelated", violations[0])
 
@@ -424,7 +425,7 @@ class ProofSpecGateTests(unittest.TestCase):
             ),
         })
         self.assertEqual(
-            loop.proof_spec_violations(worktree, ["backend/Helpers.agda"]), []
+            agda.proof_spec_violations(worktree, ["backend/Helpers.agda"]), []
         )
 
     def test_unchanged_violating_files_are_not_flagged(self):
@@ -436,7 +437,7 @@ class ProofSpecGateTests(unittest.TestCase):
                 "unrelated = Set\n"
             ),
         })
-        self.assertEqual(loop.proof_spec_violations(worktree, []), [])
+        self.assertEqual(agda.proof_spec_violations(worktree, []), [])
 
     def test_changed_agda_files_lists_modified_and_untracked(self):
         def fake_git(*args, cwd=None, check=True):
@@ -446,9 +447,9 @@ class ProofSpecGateTests(unittest.TestCase):
                 stdout = "backend/New.agda\n"
             return SimpleNamespace(returncode=0, stdout=stdout, stderr="")
 
-        with patch.object(loop, "git", side_effect=fake_git):
+        with patch.object(gitops, "git", side_effect=fake_git):
             self.assertEqual(
-                loop.changed_agda_files(Path("/tmp")),
+                agda.changed_agda_files(Path("/tmp")),
                 ["backend/ImplProofs.agda", "backend/New.agda"],
             )
 
