@@ -1,0 +1,244 @@
+import io
+import tempfile
+import unittest
+from collections import deque
+from contextlib import redirect_stdout
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
+
+import gitops
+import maki
+import tasks
+import workflow
+from errors import SpecFix, TaskFailure
+
+
+class TriageTests(unittest.TestCase):
+    def test_retries_unusable_triage_response(self):
+        with patch.object(
+            workflow, "maki_plan", side_effect=["I cannot decide", "- [ ] first\n- [ ] second"]
+        ) as maki_plan:
+            with redirect_stdout(io.StringIO()):
+                self.assertEqual(workflow.triage_task("task"), ["first", "second"])
+        self.assertEqual(maki_plan.call_count, 2)
+        self.assertIn("I cannot decide", maki_plan.call_args_list[1].args[0])
+
+    def test_empty_triage_after_retries_returns_empty(self):
+        with patch.object(workflow, "maki_plan", return_value="not a task list") as maki_plan:
+            with redirect_stdout(io.StringIO()):
+                self.assertEqual(workflow.triage_task("task"), [])
+        self.assertEqual(maki_plan.call_count, workflow.MAX_ATTEMPTS)
+
+
+class LoopTests(unittest.TestCase):
+    def test_triage_without_subtasks_moves_task_to_back_of_queue(self):
+        todo = deque(["bad task", "good task"])
+        done = []
+        triage_calls = []
+        processed = []
+
+        def triage(task):
+            triage_calls.append(task)
+            if task == "bad task" and triage_calls.count(task) == 1:
+                return []
+            return None
+
+        def finalize(task, *args):
+            processed.append(task)
+            done.append(task)
+
+        with (
+            patch.object(workflow, "current_branch", return_value="master"),
+            patch.object(workflow, "load_todo", return_value=(todo, done)),
+            patch.object(tasks, "save_todo"),
+            patch.object(tasks, "commit_todo"),
+            patch.object(workflow, "check_base_branch"),
+            patch.object(workflow, "triage_task", side_effect=triage),
+            patch.object(workflow, "ensure_worktree", return_value=(Path("/tmp"), "branch")),
+            patch.object(workflow, "plan_task", return_value="plan"),
+            patch.object(workflow, "execute_and_review"),
+            patch.object(workflow, "finalize", side_effect=finalize),
+            patch.object(workflow, "idle_tasks", return_value=[]),
+            redirect_stdout(io.StringIO()),
+        ):
+            workflow.run_loop()
+
+        self.assertEqual(processed, ["good task", "bad task"])
+        self.assertEqual(triage_calls, ["bad task", "good task", "bad task"])
+
+
+class FinalizeTests(unittest.TestCase):
+    def test_runs_cargo_fmt_with_nested_manifest(self):
+        with tempfile.TemporaryDirectory() as directory:
+            worktree = Path(directory)
+            (worktree / "backend").mkdir()
+            (worktree / "backend" / "Cargo.toml").write_text("[package]\n")
+            calls = []
+            completed = SimpleNamespace(returncode=0, stdout="", stderr="")
+
+            def fake_run(cmd, cwd=None, check=True, env=None):
+                calls.append(cmd)
+                return completed
+
+            with (
+                patch.object(workflow, "check_base_branch"),
+                patch.object(workflow, "spec_changes", return_value=[]),
+                patch.object(workflow, "run", side_effect=fake_run),
+                patch.object(workflow, "git", return_value=completed),
+                patch.object(gitops, "git", return_value=completed),
+                patch.object(tasks, "save_todo"),
+                patch.object(tasks, "commit_todo"),
+            ):
+                workflow.finalize("task", worktree, "task/branch", "master", deque(), [])
+
+        self.assertEqual(len(calls), 1)
+        cmd = calls[0]
+        self.assertEqual(cmd[:5], ["nix", "develop", "--command", "cargo", "fmt"])
+        self.assertEqual(cmd[cmd.index("--manifest-path") + 1], "backend/Cargo.toml")
+
+
+class CommitCoAuthorTests(unittest.TestCase):
+    def test_commit_is_co_attributed_to_maki_and_bare_model_name(self):
+        with tempfile.TemporaryDirectory() as directory:
+            worktree = Path(directory)
+            (worktree / "Cargo.toml").write_text("[package]\n")
+            commands = []
+
+            def fake_git(*args, cwd=None, check=True):
+                commands.append(["git", *args])
+                if args[:2] == ("diff", "--cached"):
+                    return SimpleNamespace(returncode=1, stdout="", stderr="")
+                return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+            with (
+                patch.object(workflow, "check_base_branch"),
+                patch.object(workflow, "spec_changes", return_value=[]),
+                patch.object(workflow, "git", side_effect=fake_git),
+                patch.object(gitops, "git", side_effect=fake_git),
+                patch.object(
+                    workflow, "run", return_value=SimpleNamespace(returncode=0, stdout="", stderr="")
+                ),
+                patch.object(tasks, "save_todo"),
+                patch.object(tasks, "commit_todo"),
+                patch.object(maki, "MAKI", SimpleNamespace(model="llama-cpp/qwen4-35b-a3b-ud-iq4_xs")),
+            ):
+                workflow.finalize("task", worktree, "task/branch", "master", deque(), [])
+
+        commit = next(cmd for cmd in commands if cmd[1] == "commit")
+        self.assertIn(
+            "Co-authored-by: maki@qwen4-35b-a3b-ud-iq4_xs <maki@qwen4-35b-a3b-ud-iq4_xs>", commit
+        )
+
+
+class ExecuteAndReviewTests(unittest.TestCase):
+    def test_proof_gate_failure_is_retried_with_feedback(self):
+        with tempfile.TemporaryDirectory() as directory:
+            worktree = Path(directory)
+            with (
+                patch.object(workflow, "maki_execute", side_effect=["done", "done"]) as execute,
+                patch.object(
+                    workflow,
+                    "proof_spec_violations",
+                    side_effect=[["backend/ImplProofs.agda: 'x' proves nothing against the spec"], []],
+                ),
+                patch.object(
+                    workflow, "changed_agda_files", return_value=["backend/ImplProofs.agda"]
+                ),
+                patch.object(workflow, "snapshot_worktree", return_value=("", {})),
+                patch.object(workflow, "ensure_worktree_unchanged"),
+                patch.object(workflow, "maki_check", return_value="looks good") as check,
+                patch.object(workflow, "jev", return_value="accept"),
+                redirect_stdout(io.StringIO()),
+            ):
+                workflow.execute_and_review(
+                    "task",
+                    "plan",
+                    worktree,
+                    "tests/proofs",
+                    "exec prompt",
+                    "review prompt",
+                    "accept?",
+                    check_proofs=True,
+                )
+
+        self.assertEqual(execute.call_count, 2)
+        self.assertIn("proves nothing against the spec", execute.call_args_list[1].args[0])
+        self.assertEqual(check.call_count, 1)
+
+
+class FailureHandlingTests(unittest.TestCase):
+    def test_task_failure_reverts_and_requeues_then_succeeds(self):
+        todo = deque(["flaky task"])
+        done = []
+        processed = []
+
+        def finalize(task, *args):
+            processed.append(task)
+            done.append(task)
+
+        with (
+            patch.object(workflow, "current_branch", return_value="master"),
+            patch.object(workflow, "load_todo", return_value=(todo, done)),
+            patch.object(tasks, "save_todo"),
+            patch.object(tasks, "commit_todo"),
+            patch.object(workflow, "check_base_branch"),
+            patch.object(workflow, "triage_task", return_value=None),
+            patch.object(workflow, "ensure_worktree", return_value=(Path("/tmp"), "branch")),
+            patch.object(workflow, "plan_task", side_effect=[TaskFailure("boom"), "plan"]),
+            patch.object(workflow, "execute_and_review"),
+            patch.object(workflow, "finalize", side_effect=finalize),
+            patch.object(workflow, "revert_task_worktree") as revert,
+            patch.object(workflow, "idle_tasks", return_value=[]),
+            redirect_stdout(io.StringIO()),
+        ):
+            workflow.run_loop()
+
+        revert.assert_called_once_with("flaky task", "master")
+        self.assertEqual(processed, ["flaky task"])
+
+    def test_specfix_requeues_and_retries_task(self):
+        todo = deque(["impossible task"])
+        done = []
+        processed = []
+
+        def finalize(task, *args):
+            processed.append(task)
+
+        with (
+            patch.object(workflow, "current_branch", return_value="master"),
+            patch.object(workflow, "load_todo", return_value=(todo, done)),
+            patch.object(tasks, "save_todo"),
+            patch.object(tasks, "commit_todo"),
+            patch.object(workflow, "check_base_branch"),
+            patch.object(workflow, "triage_task", return_value=None),
+            patch.object(workflow, "ensure_worktree", return_value=(Path("/tmp"), "branch")),
+            patch.object(workflow, "plan_task", side_effect=[SpecFix("spec broken"), "plan"]),
+            patch.object(workflow, "execute_and_review"),
+            patch.object(workflow, "finalize", side_effect=finalize),
+            patch.object(workflow, "revert_task_worktree") as revert,
+            patch.object(workflow, "idle_tasks", return_value=[]),
+            redirect_stdout(io.StringIO()),
+        ):
+            workflow.run_loop()
+
+        revert.assert_called_once_with("impossible task", "master")
+        self.assertEqual(processed, ["impossible task"])
+
+    def test_idle_scan_failure_is_retried_not_treated_as_done(self):
+        with (
+            patch.object(workflow, "current_branch", return_value="master"),
+            patch.object(workflow, "load_todo", return_value=(deque(), [])),
+            patch.object(tasks, "save_todo"),
+            patch.object(tasks, "commit_todo"),
+            patch.object(
+                workflow, "idle_tasks", side_effect=[TaskFailure("maki down"), []]
+            ) as idle,
+            redirect_stdout(io.StringIO()),
+        ):
+            workflow.run_loop()
+        self.assertEqual(idle.call_count, 2)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -24,11 +24,16 @@
 					nativeBuildInputs = [ pkgs.python3 ];
 					src = pkgs.lib.fileset.toSource {
 						root = ./.;
-						fileset = pkgs.lib.fileset.unions [ ./loop.py ./test_loop.py ];
+						fileset = pkgs.lib.fileset.unions [
+							./loop.py ./config.py ./errors.py ./prompts.py ./display.py
+							./maki.py ./gitops.py ./agda.py ./tasks.py ./workflow.py
+							./test_loop.py ./test_display.py ./test_maki.py ./test_gitops.py
+							./test_agda.py ./test_tasks.py ./test_workflow.py
+						];
 					};
 				} ''
 					cd $src
-					python3 -m unittest test_loop -v
+					python3 -m unittest discover -v
 					touch $out
 				'';
 			in {
