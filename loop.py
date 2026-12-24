@@ -1,144 +1,10 @@
 #!/usr/bin/env python3
 import argparse
-import re
 
 import maki
-import prompts
-from agda import changed_agda_files, proof_spec_violations
-from config import MAX_ATTEMPTS, ROOT, THINKING_LEVELS
-from display import fail, log
-from errors import SpecFix, TaskFailure
-from gitops import (
-    cargo_manifest,
-    check_base_branch,
-    co_author_trailer,
-    commit_if_staged,
-    current_branch,
-    ensure_worktree,
-    ensure_worktree_unchanged,
-    git,
-    revert_task_worktree,
-    run,
-    snapshot_worktree,
-    spec_changes,
-)
-from maki import jev, maki_check, maki_execute, maki_plan
-from tasks import enqueue_tasks, load_todo, parse_task_lines, save_todo_safe, task_key
-
-
-def plan_task(task, worktree):
-    previous = ""
-    for attempt in range(1, MAX_ATTEMPTS + 1):
-        prompt = prompts.PLAN.format(task=task)
-        if previous:
-            prompt += prompts.PLAN_REVISE.format(previous=previous)
-        candidate = maki_plan(prompt, cwd=worktree)
-        ok = jev(
-            prompts.PLAN_ACCEPT_STATE.format(plan=candidate, task=task),
-            ["yes", "no"],
-        )
-        if ok == "yes":
-            return candidate
-        previous = candidate
-        log(f"plan rejected ({attempt}/{MAX_ATTEMPTS})")
-    raise TaskFailure(f"no plan accepted for task: {task}")
-
-
-def triage_task(task):
-    previous = ""
-    for attempt in range(1, MAX_ATTEMPTS + 1):
-        prompt = prompts.TRIAGE.format(task=task)
-        if previous:
-            prompt += prompts.TRIAGE_REVISE.format(previous=previous)
-        answer = maki_plan(prompt).strip()
-        if re.fullmatch(r"yes[.!]?", answer, re.IGNORECASE):
-            return None
-        children = parse_task_lines(answer)
-        if children:
-            return children
-        previous = answer
-        log(f"triage returned no usable subtasks ({attempt}/{MAX_ATTEMPTS}) for: {task}")
-    return []
-
-
-def execute_and_review(
-    task, plan, worktree, label, execute_prompt, review_prompt, accept_question, check_proofs=False
-):
-    feedback = ""
-    for attempt in range(1, MAX_ATTEMPTS + 1):
-        log(f"{label}: attempt {attempt}/{MAX_ATTEMPTS}")
-        output = maki_execute(execute_prompt + feedback, worktree)
-        if output.upper().startswith("SPEC_FIX"):
-            raise SpecFix(output)
-        if check_proofs:
-            violations = proof_spec_violations(worktree, changed_agda_files(worktree))
-            if violations:
-                feedback = prompts.PROOF_CHECK_FAILED.format(
-                    violations="\n".join(f"- {violation}" for violation in violations)
-                )
-                log(f"{label}: rejected by proof check")
-                continue
-        before = snapshot_worktree(worktree)
-        review = maki_check(review_prompt + feedback, worktree)
-        ensure_worktree_unchanged(worktree, before, label)
-        verdict = jev(
-            prompts.REVIEW_STATE.format(
-                task=task, plan=plan, review=review, accept_question=accept_question
-            ),
-            ["accept", "reject"],
-        )
-        if verdict == "accept":
-            return
-        feedback = prompts.REVIEW_FEEDBACK.format(review=review)
-        log(f"{label}: rejected")
-    raise TaskFailure(f"{label} not accepted for task: {task}")
-
-
-def idle_tasks():
-    benchmark = maki_check(prompts.IDLE_BENCHMARK)
-    spec = maki_plan(
-        prompts.IDLE_SPEC.format(
-            root_spec_twitter=ROOT / "spec" / "Twitter.agda",
-            root_spec_interface=ROOT / "spec" / "Interface.agda",
-        )
-    )
-    return parse_task_lines(benchmark) + parse_task_lines(spec)
-
-
-def finalize(task, worktree, branch, base_branch, todo, done):
-    check_base_branch(base_branch)
-    changed = spec_changes(worktree, base_branch)
-    if changed:
-        raise TaskFailure("spec files must not be modified: " + ", ".join(changed))
-    manifest = cargo_manifest(worktree)
-    if manifest is None:
-        raise TaskFailure(f"no Cargo.toml found in {worktree}")
-    result = run(
-        [
-            "nix", "develop", "--command", "cargo", "fmt",
-            "--manifest-path", str(manifest.relative_to(worktree)),
-        ],
-        cwd=worktree,
-        check=False,
-    )
-    if result.returncode != 0:
-        raise TaskFailure(f"cargo fmt failed:\n{result.stderr or result.stdout}")
-    commit_if_staged((), ["-A"], f"task: {task}", co_author_trailer(), cwd=worktree)
-    check_base_branch(base_branch)
-    merged = git("merge", "--ff-only", branch, cwd=ROOT, check=False)
-    if merged.returncode != 0:
-        raise TaskFailure(
-            f"could not fast-forward {base_branch} to {branch}:\n"
-            f"{merged.stderr or merged.stdout}"
-        )
-    done.append(task)
-    save_todo_safe(todo, done)
-    removed = git("worktree", "remove", "--force", str(worktree), check=False)
-    if removed.returncode != 0:
-        log(f"could not remove worktree {worktree}:\n{removed.stderr or removed.stdout}")
-    deleted = git("branch", "-d", branch, check=False)
-    if deleted.returncode != 0:
-        log(f"could not delete branch {branch}:\n{deleted.stderr or deleted.stdout}")
+import workflow
+from config import THINKING_LEVELS
+from display import fail
 
 
 def thinking_level(value):
@@ -164,88 +30,13 @@ def parse_args(argv=None):
     return parser.parse_args(argv)
 
 
-def run_task(task, base_branch, todo, seen, done):
-    children = triage_task(task)
-    if children is not None:
-        added = enqueue_tasks(children, todo, seen, front=True)
-        if not added:
-            log(f"triage returned no usable subtasks for: {task}; moving to back of queue")
-            todo.append(task)
-            save_todo_safe(todo, done)
-            return False
-        save_todo_safe(todo, done)
-        log(f"split into {len(added)} subtasks")
-        return False
-    worktree, branch = ensure_worktree(task, base_branch)
-    plan = plan_task(task, worktree)
-    execute_and_review(
-        task,
-        plan,
-        worktree,
-        "tests/proofs",
-        prompts.TESTS_EXECUTE.format(task=task, plan=plan, spec=prompts.SPEC_RULE),
-        prompts.TESTS_REVIEW.format(task=task, plan=plan, spec=prompts.SPEC_RULE),
-        prompts.TESTS_ACCEPT,
-        check_proofs=True,
-    )
-    execute_and_review(
-        task,
-        plan,
-        worktree,
-        "implementation",
-        prompts.IMPL_EXECUTE.format(task=task, plan=plan, spec=prompts.SPEC_RULE),
-        prompts.IMPL_REVIEW.format(task=task, plan=plan),
-        prompts.IMPL_ACCEPT,
-    )
-    finalize(task, worktree, branch, base_branch, todo, done)
-    return True
-
-
-def run_loop():
-    base_branch = current_branch()
-    todo, done = load_todo()
-    save_todo_safe(todo, done)
-    seen = {task_key(task) for task in todo} | {task_key(task) for task in done}
-    while True:
-        if not todo:
-            log("idle: looking for tasks")
-            while True:
-                try:
-                    found = idle_tasks()
-                    break
-                except TaskFailure as error:
-                    log(f"idle task scan failed, retrying: {error}")
-            added = enqueue_tasks(found, todo, seen)
-            if not added:
-                log("no tasks remaining")
-                return
-            save_todo_safe(todo, done)
-            for task in added:
-                log(f"queued: {task}")
-            continue
-        task = todo.popleft()
-        log(f"task: {task}")
-        check_base_branch(base_branch)
-        try:
-            completed = run_task(task, base_branch, todo, seen, done)
-        except TaskFailure as error:
-            log(f"task failed: {error}")
-            log("reverting worktree and requeueing task")
-            revert_task_worktree(task, base_branch)
-            todo.append(task)
-            save_todo_safe(todo, done)
-            continue
-        if completed:
-            log(f"completed: {task}")
-
-
 def main(options=None):
     if options is None:
         options = parse_args()
     try:
         with maki.Maki(options.model, options.thinking) as runtime:
             maki.MAKI = runtime
-            run_loop()
+            workflow.run_loop()
     except OSError as error:
         fail(f"could not initialize or run the loop: {error}")
 
