@@ -10,6 +10,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
+import gitops
 import loop
 import maki
 
@@ -119,6 +120,7 @@ class FinalizeTests(unittest.TestCase):
                 patch.object(loop, "spec_changes", return_value=[]),
                 patch.object(loop, "run", side_effect=fake_run),
                 patch.object(loop, "git", return_value=completed),
+                patch.object(gitops, "git", return_value=completed),
                 patch.object(loop, "save_todo"),
                 patch.object(loop, "commit_todo"),
             ):
@@ -209,6 +211,7 @@ class CommitCoAuthorTests(unittest.TestCase):
                 patch.object(loop, "check_base_branch"),
                 patch.object(loop, "spec_changes", return_value=[]),
                 patch.object(loop, "git", side_effect=fake_git),
+                patch.object(gitops, "git", side_effect=fake_git),
                 patch.object(
                     loop, "run", return_value=SimpleNamespace(returncode=0, stdout="", stderr="")
                 ),
@@ -240,7 +243,7 @@ class TodoCommitTests(unittest.TestCase):
             commands = []
             with (
                 patch.object(loop, "TODO", todo_path),
-                patch.object(loop, "git", side_effect=self.make_fake_git(commands, staged=1)),
+                patch.object(gitops, "git", side_effect=self.make_fake_git(commands, staged=1)),
                 redirect_stdout(io.StringIO()),
             ):
                 loop.save_todo_safe(deque(["pending one"]), ["finished"])
@@ -259,7 +262,7 @@ class TodoCommitTests(unittest.TestCase):
             commands = []
             with (
                 patch.object(loop, "TODO", todo_path),
-                patch.object(loop, "git", side_effect=self.make_fake_git(commands, staged=0)),
+                patch.object(gitops, "git", side_effect=self.make_fake_git(commands, staged=0)),
                 redirect_stdout(io.StringIO()),
             ):
                 loop.save_todo_safe(deque(["pending one"]), [])
@@ -271,7 +274,7 @@ class TodoCommitTests(unittest.TestCase):
             todo_path = Path(directory) / "todo.md"
             with (
                 patch.object(loop, "TODO", todo_path),
-                patch.object(loop, "git", side_effect=loop.TaskFailure("git is broken")),
+                patch.object(gitops, "git", side_effect=loop.TaskFailure("git is broken")),
                 redirect_stdout(io.StringIO()) as captured,
             ):
                 loop.save_todo_safe(deque(["one"]), [])

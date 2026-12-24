@@ -8,10 +8,24 @@ from collections import deque
 
 import maki
 import prompts
-from config import MAX_ATTEMPTS, ROOT, THINKING_LEVELS, TODO, WORKTREES
+from config import MAX_ATTEMPTS, ROOT, THINKING_LEVELS, TODO
 from display import fail, log
 from errors import SpecFix, TaskFailure
-from gitops import git, run
+from gitops import (
+    cargo_manifest,
+    check_base_branch,
+    co_author_trailer,
+    commit_if_staged,
+    current_branch,
+    ensure_worktree,
+    ensure_worktree_unchanged,
+    git,
+    loop_trailer,
+    revert_task_worktree,
+    run,
+    snapshot_worktree,
+    spec_changes,
+)
 from maki import jev, maki_check, maki_execute, maki_plan
 
 TASK_LINE_RE = re.compile(
@@ -96,111 +110,14 @@ def save_todo_safe(todo, done):
 
 def commit_todo(todo, done):
     try:
-        git("add", "--", TODO.name)
-        staged = git("diff", "--cached", "--quiet", "--", TODO.name, check=False)
-        if staged.returncode == 1:
-            git(
-                "commit",
-                "-m",
-                f"todo: {len(todo)} pending, {len(done)} done",
-                "--trailer",
-                loop_trailer(),
-                "--",
-                TODO.name,
-            )
-        elif staged.returncode != 0:
-            log(f"git diff failed:\n{staged.stderr}")
+        commit_if_staged(
+            (TODO.name,),
+            ["--", TODO.name],
+            f"todo: {len(todo)} pending, {len(done)} done",
+            loop_trailer(),
+        )
     except (TaskFailure, OSError) as error:
         log(f"could not commit {TODO.name}: {error}")
-
-
-def current_branch(cwd=ROOT):
-    result = git("branch", "--show-current", cwd=cwd, check=False)
-    if result.returncode != 0:
-        fail(f"could not determine current branch:\n{result.stderr or result.stdout}")
-    branch = result.stdout.strip()
-    if not branch:
-        fail("repository is in detached HEAD state")
-    return branch
-
-
-def ensure_clean_root():
-    result = git("status", "--porcelain=v1", "--untracked-files=no", check=False)
-    if result.returncode != 0:
-        fail(f"could not inspect working tree:\n{result.stderr or result.stdout}")
-    dirty = []
-    for line in result.stdout.splitlines():
-        if len(line) < 4:
-            continue
-        path = line[3:].strip().strip('"')
-        if path == TODO.name:
-            continue
-        dirty.append(line)
-    if dirty:
-        fail("main working tree has uncommitted changes:\n" + "\n".join(dirty))
-
-
-def check_base_branch(branch):
-    actual = current_branch()
-    if actual != branch:
-        fail(f"expected branch {branch}, but {ROOT} is on {actual}")
-    ensure_clean_root()
-
-
-def ensure_worktree(task, base_branch):
-    slug = task_slug(task)
-    worktree, branch = WORKTREES / slug, f"task/{slug}"
-    if worktree.exists():
-        current = git("rev-parse", "--abbrev-ref", "HEAD", cwd=worktree, check=False)
-        if current.returncode != 0 or current.stdout.strip() != branch:
-            raise TaskFailure(f"worktree {worktree} exists but is not checked out on {branch}")
-        log(f"reusing worktree {worktree}")
-        return worktree, branch
-    WORKTREES.mkdir(parents=True, exist_ok=True)
-    branch_exists = git(
-        "show-ref", "--verify", "--quiet", f"refs/heads/{branch}", check=False
-    ).returncode == 0
-    if branch_exists:
-        result = git("worktree", "add", str(worktree), branch, check=False)
-    else:
-        result = git(
-            "worktree", "add", "-b", branch, str(worktree), base_branch, check=False
-        )
-    if result.returncode != 0:
-        raise TaskFailure(f"could not create worktree {worktree}:\n{result.stderr or result.stdout}")
-    return worktree, branch
-
-
-def revert_task_worktree(task, base_branch):
-    slug = task_slug(task)
-    worktree = WORKTREES / slug
-    branch = f"task/{slug}"
-    if worktree.exists():
-        removed = git("worktree", "remove", "--force", str(worktree), check=False)
-        if removed.returncode != 0:
-            log(f"could not remove worktree {worktree}; resetting it in place")
-            git("reset", "--hard", base_branch, cwd=worktree, check=False)
-            git("clean", "-fd", cwd=worktree, check=False)
-    branch_exists = git(
-        "show-ref", "--verify", "--quiet", f"refs/heads/{branch}", check=False
-    ).returncode == 0
-    if branch_exists:
-        deleted = git("branch", "-D", branch, check=False)
-        if deleted.returncode != 0:
-            log(f"could not delete branch {branch}: {deleted.stderr or deleted.stdout}")
-
-
-def spec_changes(worktree, base_branch):
-    tracked = git(
-        "diff", "--name-only", base_branch, "--", "spec", cwd=worktree, check=False
-    )
-    untracked = git(
-        "ls-files", "--others", "--exclude-standard", "--", "spec",
-        cwd=worktree, check=False,
-    )
-    if tracked.returncode != 0 or untracked.returncode != 0:
-        raise TaskFailure(f"could not inspect spec files in {worktree}")
-    return [path for path in tracked.stdout.splitlines() + untracked.stdout.splitlines() if path]
 
 
 def strip_agda_comments(text):
@@ -339,41 +256,6 @@ def proof_spec_violations(worktree, changed):
     )
 
 
-def snapshot_worktree(worktree, only_paths=None):
-    tracked = git("diff", "--binary", "HEAD", cwd=worktree, check=False)
-    if tracked.returncode != 0:
-        raise TaskFailure(f"could not inspect {worktree}:\n{tracked.stderr or tracked.stdout}")
-    if only_paths is None:
-        listed = git(
-            "ls-files", "--others", "--exclude-standard", "-z",
-            cwd=worktree, check=False,
-        )
-        if listed.returncode != 0:
-            raise TaskFailure(f"could not list untracked files in {worktree}:\n{listed.stderr or listed.stdout}")
-        paths = [path for path in listed.stdout.split("\0") if path]
-    else:
-        paths = sorted(only_paths)
-    hashes = {}
-    for rel in paths:
-        path = worktree / rel
-        try:
-            if path.is_symlink():
-                hashes[rel] = "link:" + os.readlink(path)
-            elif path.is_file():
-                hashes[rel] = hashlib.sha256(path.read_bytes()).hexdigest()
-            else:
-                hashes[rel] = None
-        except OSError as error:
-            raise TaskFailure(f"could not read {path}: {error}")
-    return tracked.stdout, hashes
-
-
-def ensure_worktree_unchanged(worktree, before, label):
-    tracked, hashes = snapshot_worktree(worktree, only_paths=before[1].keys())
-    if tracked != before[0] or hashes != before[1]:
-        raise TaskFailure(f"{label} review modified files in {worktree}; reviews must be read-only")
-
-
 def plan_task(task, worktree):
     previous = ""
     for attempt in range(1, MAX_ATTEMPTS + 1):
@@ -453,28 +335,6 @@ def idle_tasks():
     return parse_task_lines(benchmark) + parse_task_lines(spec)
 
 
-def cargo_manifest(worktree):
-    for candidate in (worktree / "Cargo.toml", worktree / "backend" / "Cargo.toml"):
-        if candidate.is_file():
-            return candidate
-    candidates = sorted(
-        path for path in worktree.glob("*/Cargo.toml")
-        if path.is_file() and path.parent.name not in {"target", ".git", "result", ".maki"}
-    )
-    return candidates[0] if candidates else None
-
-
-def co_author_trailer():
-    model = maki.MAKI.model if maki.MAKI is not None else None
-    name = model.rsplit("/", 1)[-1] if model else "default"
-    email = f"maki@{name}"
-    return f"Co-authored-by: {email} <{email}>"
-
-
-def loop_trailer():
-    return "Co-authored-by: formal-methods-loop <formal-methods-loop>"
-
-
 def finalize(task, worktree, branch, base_branch, todo, done):
     check_base_branch(base_branch)
     changed = spec_changes(worktree, base_branch)
@@ -493,12 +353,7 @@ def finalize(task, worktree, branch, base_branch, todo, done):
     )
     if result.returncode != 0:
         raise TaskFailure(f"cargo fmt failed:\n{result.stderr or result.stdout}")
-    git("add", "-A", cwd=worktree)
-    staged = git("diff", "--cached", "--quiet", cwd=worktree, check=False)
-    if staged.returncode == 1:
-        git("commit", "-m", f"task: {task}", "--trailer", co_author_trailer(), cwd=worktree)
-    elif staged.returncode != 0:
-        raise TaskFailure(f"git diff failed:\n{staged.stderr}")
+    commit_if_staged((), ["-A"], f"task: {task}", co_author_trailer(), cwd=worktree)
     check_base_branch(base_branch)
     merged = git("merge", "--ff-only", branch, cwd=ROOT, check=False)
     if merged.returncode != 0:
