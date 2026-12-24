@@ -13,6 +13,7 @@ import uuid
 from collections import deque
 from pathlib import Path
 
+import prompts
 from config import MAX_ATTEMPTS, ROOT, THINKING_LEVELS, TODO, WORKTREES
 from display import command_line, fail, log, log_prompt
 from errors import SpecFix, TaskFailure
@@ -23,7 +24,6 @@ PROFILES = {
     "exec": {"index", "read", "write", "edit", "multiedit", "edit_lines", "bash", "grep", "glob", "list"},
     "check": {"index", "read", "bash", "grep", "glob", "list"},
 }
-SPEC = "The spec is the source of truth; read only spec/Twitter.agda and spec/Interface.agda under spec/, and never modify spec files."
 TASK_LINE_RE = re.compile(
     r"^\s*(?:[-*]\s*\[[ xX]\]\s+|[-*]\s+(?!\[[ xX]\]\s*$)|\d+[.)]\s+)(.+?)\s*$"
 )
@@ -553,17 +553,12 @@ def ensure_worktree_unchanged(worktree, before, label):
 def plan_task(task, worktree):
     previous = ""
     for attempt in range(1, MAX_ATTEMPTS + 1):
-        prompt = f"Write a plan for how to implement the following task:\n{task}"
+        prompt = prompts.PLAN.format(task=task)
         if previous:
-            prompt += (
-                "\n\nThe previous plan was rejected because it did not cover every "
-                "question needed to implement the task. Write a revised plan.\n\n"
-                f"Previous plan:\n{previous}"
-            )
+            prompt += prompts.PLAN_REVISE.format(previous=previous)
         candidate = maki_plan(prompt, cwd=worktree)
         ok = jev(
-            f"{candidate}\n\nDoes this plan answer every question needed to implement "
-            f"the following task?\n\n{task}",
+            prompts.PLAN_ACCEPT_STATE.format(plan=candidate, task=task),
             ["yes", "no"],
         )
         if ok == "yes":
@@ -576,15 +571,9 @@ def plan_task(task, worktree):
 def triage_task(task):
     previous = ""
     for attempt in range(1, MAX_ATTEMPTS + 1):
-        prompt = (
-            f"Task: {task}\nIs this task reasonable in size? Reply only 'yes' or divide it into "
-            "smaller subtasks, one per line, formatted as '- [ ] <title>'."
-        )
+        prompt = prompts.TRIAGE.format(task=task)
         if previous:
-            prompt += (
-                "\n\nYour previous response was not usable. Reply only with 'yes' or "
-                f"'- [ ] <title>' lines.\n\nPrevious response:\n{previous}"
-            )
+            prompt += prompts.TRIAGE_REVISE.format(previous=previous)
         answer = maki_plan(prompt).strip()
         if re.fullmatch(r"yes[.!]?", answer, re.IGNORECASE):
             return None
@@ -608,11 +597,8 @@ def execute_and_review(
         if check_proofs:
             violations = proof_spec_violations(worktree, changed_agda_files(worktree))
             if violations:
-                feedback = (
-                    "\nProof check failed: every proof must prove something against the spec; "
-                    "definitions that mention nothing from the spec are only allowed as helpers "
-                    "used by such proofs. Fix or remove:\n"
-                    + "\n".join(f"- {violation}" for violation in violations)
+                feedback = prompts.PROOF_CHECK_FAILED.format(
+                    violations="\n".join(f"- {violation}" for violation in violations)
                 )
                 log(f"{label}: rejected by proof check")
                 continue
@@ -620,27 +606,25 @@ def execute_and_review(
         review = maki_check(review_prompt + feedback, worktree)
         ensure_worktree_unchanged(worktree, before, label)
         verdict = jev(
-            f"Task:\n{task}\n\nPlan:\n{plan}\n\nReview:\n{review}\n\n{accept_question}",
+            prompts.REVIEW_STATE.format(
+                task=task, plan=plan, review=review, accept_question=accept_question
+            ),
             ["accept", "reject"],
         )
         if verdict == "accept":
             return
-        feedback = f"\nPrevious review feedback:\n{review}"
+        feedback = prompts.REVIEW_FEEDBACK.format(review=review)
         log(f"{label}: rejected")
     raise TaskFailure(f"{label} not accepted for task: {task}")
 
 
 def idle_tasks():
-    benchmark = maki_check(
-        "Run benchmarks/performance analysis in the repo using the Nix devShell. Do not modify files. "
-        "Do not repeat tasks already in todo.md. Reply only with new pending tasks as '- [ ] <title>' "
-        "lines for performance issues, or nothing."
-    )
+    benchmark = maki_check(prompts.IDLE_BENCHMARK)
     spec = maki_plan(
-        f"Review {ROOT / 'spec' / 'Twitter.agda'} and {ROOT / 'spec' / 'Interface.agda'} against the repo "
-        f"and todo.md. Do not modify files. Ignore tasks already marked done. Reply only with new pending "
-        f"tasks as '- [ ] <title>' lines for unhandled spec changes or requirements; if there are no "
-        f"pending tasks, break the spec into an initial task list."
+        prompts.IDLE_SPEC.format(
+            root_spec_twitter=ROOT / "spec" / "Twitter.agda",
+            root_spec_interface=ROOT / "spec" / "Interface.agda",
+        )
     )
     return parse_task_lines(benchmark) + parse_task_lines(spec)
 
@@ -750,23 +734,9 @@ def run_task(task, base_branch, todo, seen, done):
         plan,
         worktree,
         "tests/proofs",
-        (
-            f"Task: {task}\nPlan:\n{plan}\n\nWrite basic unit tests and mostly QuickCheck property "
-            f"tests, plus matching Agda proofs in backend/ImplProofs.agda. Every property must have a "
-            f"proof there, and proofs and property tests must check the same thing; remove any proof "
-            f"unrelated to the spec: every proof must state something about the spec, and definitions "
-            f"that mention nothing from the spec are only allowed as helpers used by such proofs. Do "
-            f"not implement production code. Use the Nix devShell for commands. "
-            f"{SPEC} If a required property cannot be proved, start your reply with SPEC_FIX and explain "
-            f"the problem and the spec fix needed. Reply done when complete."
-        ),
-        (
-            f"Task: {task}\nPlan:\n{plan}\n\nReview the tests and proofs in the worktree. Reject if they "
-            f"do not align with the task goal or spec, if proofs and property tests do not check the same "
-            f"thing, if any proof is unrelated or useless, or if a required property is unproved. Do not "
-            f"modify files. Run checks with the Nix devShell as needed. {SPEC}"
-        ),
-        "Should these tests and proofs be accepted?",
+        prompts.TESTS_EXECUTE.format(task=task, plan=plan, spec=prompts.SPEC_RULE),
+        prompts.TESTS_REVIEW.format(task=task, plan=plan, spec=prompts.SPEC_RULE),
+        prompts.TESTS_ACCEPT,
         check_proofs=True,
     )
     execute_and_review(
@@ -774,21 +744,9 @@ def run_task(task, base_branch, todo, seen, done):
         plan,
         worktree,
         "implementation",
-        (
-            f"Task: {task}\nPlan:\n{plan}\n\nImplement this task in Rust following the spec and plan: "
-            f"diesel, rocket, sqlite; cache in memory is allowed but store everything in the DB before "
-            f"serving; production DB persistent; keep cargo deps conservative and put non-Rust packages "
-            f"in flake.nix; ensure the program is runnable with nix run. Run tests/clippy in the Nix "
-            f"DevShell. Do not commit or merge. {SPEC} Reply done when complete, or start with SPEC_FIX "
-            f"if the spec makes it impossible."
-        ),
-        (
-            f"Task: {task}\nPlan:\n{plan}\n\nReview the implementation in the worktree for spec fidelity, "
-            f"performance, DB-before-serving, persistent production DB, dependency/flake rules, and nix "
-            f"run runnability. Do not modify files. Run Agda typecheck without postulates, all tests, and "
-            f"clippy in the Nix DevShell; all must pass and clippy must be lint-free."
-        ),
-        "Should this implementation be accepted?",
+        prompts.IMPL_EXECUTE.format(task=task, plan=plan, spec=prompts.SPEC_RULE),
+        prompts.IMPL_REVIEW.format(task=task, plan=plan),
+        prompts.IMPL_ACCEPT,
     )
     finalize(task, worktree, branch, base_branch, todo, done)
     return True

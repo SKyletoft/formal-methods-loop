@@ -1,0 +1,99 @@
+# Prompt templates for the formal-methods loop, grouped by workflow stage.
+# Templates use {named} placeholders filled via .format().
+
+# Shared rule referenced by most prompts.
+SPEC_RULE = (
+    "The spec is the source of truth; read only spec/Twitter.agda and "
+    "spec/Interface.agda under spec/, and never modify spec files."
+)
+
+# Planning stage (plan_task).
+PLAN = "Write a plan for how to implement the following task:\n{task}"
+PLAN_REVISE = (
+    "\n\nThe previous plan was rejected because it did not cover every "
+    "question needed to implement the task. Write a revised plan.\n\n"
+    "Previous plan:\n{previous}"
+)
+PLAN_ACCEPT_STATE = (
+    "{plan}\n\nDoes this plan answer every question needed to implement "
+    "the following task?\n\n{task}"
+)
+
+# Triage stage (triage_task).
+TRIAGE = (
+    "Task: {task}\nIs this task reasonable in size? Reply only 'yes' or "
+    "divide it into smaller subtasks, one per line, formatted as "
+    "'- [ ] <title>'."
+)
+TRIAGE_REVISE = (
+    "\n\nYour previous response was not usable. Reply only with 'yes' or "
+    "'- [ ] <title>' lines.\n\nPrevious response:\n{previous}"
+)
+
+# Execute/review loop (execute_and_review).
+PROOF_CHECK_FAILED = (
+    "\nProof check failed: every proof must prove something against the "
+    "spec; definitions that mention nothing from the spec are only allowed "
+    "as helpers used by such proofs. Fix or remove:\n{violations}"
+)
+REVIEW_FEEDBACK = "\nPrevious review feedback:\n{review}"
+REVIEW_STATE = (
+    "Task:\n{task}\n\nPlan:\n{plan}\n\nReview:\n{review}\n\n{accept_question}"
+)
+
+# Idle task scan (idle_tasks).
+IDLE_BENCHMARK = (
+    "Run benchmarks/performance analysis in the repo using the Nix devShell. "
+    "Do not modify files. Do not repeat tasks already in todo.md. Reply only "
+    "with new pending tasks as '- [ ] <title>' lines for performance issues, "
+    "or nothing."
+)
+IDLE_SPEC = (
+    "Review {root_spec_twitter} and {root_spec_interface} against the repo "
+    "and todo.md. Do not modify files. Ignore tasks already marked done. "
+    "Reply only with new pending tasks as '- [ ] <title>' lines for "
+    "unhandled spec changes or requirements; if there are no pending tasks, "
+    "break the spec into an initial task list."
+)
+
+# Per-stage prompts for run_task.
+TESTS_EXECUTE = (
+    "Task: {task}\nPlan:\n{plan}\n\n"
+    "Write basic unit tests and mostly QuickCheck property tests, plus "
+    "matching Agda proofs in backend/ImplProofs.agda. Every property must "
+    "have a proof there, and proofs and property tests must check the same "
+    "thing; remove any proof unrelated to the spec: every proof must state "
+    "something about the spec, and definitions that mention nothing from the "
+    "spec are only allowed as helpers used by such proofs. Do not implement "
+    "production code. Use the Nix devShell for commands. {spec} If a "
+    "required property cannot be proved, start your reply with SPEC_FIX and "
+    "explain the problem and the spec fix needed. Reply done when complete."
+)
+TESTS_REVIEW = (
+    "Task: {task}\nPlan:\n{plan}\n\n"
+    "Review the tests and proofs in the worktree. Reject if they do not "
+    "align with the task goal or spec, if proofs and property tests do not "
+    "check the same thing, if any proof is unrelated or useless, or if a "
+    "required property is unproved. Do not modify files. Run checks with "
+    "the Nix devShell as needed. {spec}"
+)
+TESTS_ACCEPT = "Should these tests and proofs be accepted?"
+IMPL_EXECUTE = (
+    "Task: {task}\nPlan:\n{plan}\n\n"
+    "Implement this task in Rust following the spec and plan: diesel, "
+    "rocket, sqlite; cache in memory is allowed but store everything in the "
+    "DB before serving; production DB persistent; keep cargo deps "
+    "conservative and put non-Rust packages in flake.nix; ensure the "
+    "program is runnable with nix run. Run tests/clippy in the Nix "
+    "DevShell. Do not commit or merge. {spec} Reply done when complete, or "
+    "start with SPEC_FIX if the spec makes it impossible."
+)
+IMPL_REVIEW = (
+    "Task: {task}\nPlan:\n{plan}\n\n"
+    "Review the implementation in the worktree for spec fidelity, "
+    "performance, DB-before-serving, persistent production DB, "
+    "dependency/flake rules, and nix run runnability. Do not modify files. "
+    "Run Agda typecheck without postulates, all tests, and clippy in the "
+    "Nix DevShell; all must pass and clippy must be lint-free."
+)
+IMPL_ACCEPT = "Should this implementation be accepted?"
