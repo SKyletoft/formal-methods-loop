@@ -15,9 +15,9 @@ import uuid
 from collections import deque
 from pathlib import Path
 
-ROOT = Path.cwd().resolve()
-TODO = ROOT / "todo.md"
-WORKTREES = ROOT / ".worktrees"
+from config import MAX_ATTEMPTS, ROOT, THINKING_LEVELS, TODO, WORKTREES
+from errors import SpecFix, TaskFailure
+
 ALL_TOOLS = "index webfetch websearch bash batch grep glob skill question todo_write read write edit multiedit edit_lines memory task_stop task_message task code_execution view_image list".split()
 PROFILES = {
     "plan": {"index", "read", "grep", "glob", "list"},
@@ -25,8 +25,6 @@ PROFILES = {
     "check": {"index", "read", "bash", "grep", "glob", "list"},
 }
 SPEC = "The spec is the source of truth; read only spec/Twitter.agda and spec/Interface.agda under spec/, and never modify spec files."
-MAX_ATTEMPTS = 3
-THINKING_LEVELS = ("off", "adaptive", "minimal", "low", "medium", "high", "xhigh", "max")
 TASK_LINE_RE = re.compile(
     r"^\s*(?:[-*]\s*\[[ xX]\]\s+|[-*]\s+(?!\[[ xX]\]\s*$)|\d+[.)]\s+)(.+?)\s*$"
 )
@@ -46,14 +44,6 @@ MARKDOWN_ITALIC_RE = re.compile(
     r"(?<!\*)\*(?!\s)((?:[^*]|\*(?!\*))+?)(?<!\s)\*(?!\*)"
     r"|(?<![A-Za-z0-9_])_(?!\s)((?:[^_]|_(?![A-Za-z0-9_]))+?)(?<!\s)_(?![A-Za-z0-9_])"
 )
-
-
-class TaskFailure(Exception):
-    pass
-
-
-class SpecFix(TaskFailure):
-    pass
 
 
 def log(message):
