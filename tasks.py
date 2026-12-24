@@ -1,0 +1,98 @@
+import hashlib
+import os
+import re
+import tempfile
+from collections import deque
+
+from config import TODO
+from display import log
+from errors import TaskFailure
+from gitops import commit_if_staged, loop_trailer
+
+TASK_LINE_RE = re.compile(
+    r"^\s*(?:[-*]\s*\[[ xX]\]\s+|[-*]\s+(?!\[[ xX]\]\s*$)|\d+[.)]\s+)(.+?)\s*$"
+)
+
+
+def task_key(task):
+    return " ".join(task.split()).casefold()
+
+
+def task_slug(task):
+    key = task_key(task)
+    slug = re.sub(r"[^a-z0-9]+", "-", key).strip("-")[:40].strip("-") or "task"
+    digest = hashlib.sha256(key.encode("utf-8")).hexdigest()[:10]
+    return f"{slug}-{digest}"
+
+
+def parse_task_lines(text):
+    tasks = []
+    for raw in text.splitlines():
+        match = TASK_LINE_RE.match(raw)
+        if match:
+            task = match.group(1).strip()
+            if task:
+                tasks.append(task)
+    return tasks
+
+
+def enqueue_tasks(tasks, todo, seen, front=False):
+    added = []
+    for task in tasks:
+        key = task_key(task)
+        if not key or key in seen:
+            continue
+        seen.add(key)
+        added.append(task)
+    if front:
+        todo.extendleft(reversed(added))
+    else:
+        todo.extend(added)
+    return added
+
+
+def load_todo():
+    todo, done = deque(), []
+    if TODO.exists():
+        for line in TODO.read_text().splitlines():
+            match = re.match(r"\s*-\s*\[([ xX])\]\s+(.+?)\s*$", line)
+            if not match:
+                continue
+            (done if match.group(1).lower() == "x" else todo).append(match.group(2).strip())
+    return todo, done
+
+
+def save_todo(todo, done):
+    lines = ["# Tasks", ""] + [f"- [ ] {task}" for task in todo] + [f"- [x] {task}" for task in done]
+    fd, tmp = tempfile.mkstemp(prefix=f".{TODO.name}.", suffix=".tmp", dir=TODO.parent)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            handle.write("\n".join(lines) + "\n")
+        os.replace(tmp, TODO)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+
+
+def save_todo_safe(todo, done):
+    try:
+        save_todo(todo, done)
+    except OSError as error:
+        log(f"could not save {TODO.name}: {error}; continuing in memory")
+        return
+    commit_todo(todo, done)
+
+
+def commit_todo(todo, done):
+    try:
+        commit_if_staged(
+            (TODO.name,),
+            ["--", TODO.name],
+            f"todo: {len(todo)} pending, {len(done)} done",
+            loop_trailer(),
+        )
+    except (TaskFailure, OSError) as error:
+        log(f"could not commit {TODO.name}: {error}")

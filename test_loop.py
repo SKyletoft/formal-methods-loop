@@ -14,37 +14,38 @@ import agda
 import gitops
 import loop
 import maki
+import tasks
 
 
 class TaskParsingTests(unittest.TestCase):
     def test_parses_only_list_items(self):
         text = "No issues found.\n- [ ] one\n1. two\n* [ ] three\n"
-        self.assertEqual(loop.parse_task_lines(text), ["one", "two", "three"])
+        self.assertEqual(tasks.parse_task_lines(text), ["one", "two", "three"])
 
     def test_ignores_empty_list_items(self):
-        self.assertEqual(loop.parse_task_lines("- [ ]\n- [ ]   \nplain text\n"), [])
+        self.assertEqual(tasks.parse_task_lines("- [ ]\n- [ ]   \nplain text\n"), [])
 
     def test_task_key_normalizes_whitespace_and_case(self):
-        self.assertEqual(loop.task_key("  Add   X "), loop.task_key("add x"))
+        self.assertEqual(tasks.task_key("  Add   X "), tasks.task_key("add x"))
 
     def test_task_slug_is_unique_for_long_shared_prefixes(self):
         prefix = "a" * 60
-        self.assertNotEqual(loop.task_slug(prefix + "one"), loop.task_slug(prefix + "two"))
+        self.assertNotEqual(tasks.task_slug(prefix + "one"), tasks.task_slug(prefix + "two"))
 
 
 class QueueTests(unittest.TestCase):
     def test_enqueue_skips_seen_tasks_and_appends(self):
         todo = deque(["existing"])
-        seen = {loop.task_key("existing")}
-        added = loop.enqueue_tasks(["new", "new", "existing"], todo, seen)
+        seen = {tasks.task_key("existing")}
+        added = tasks.enqueue_tasks(["new", "new", "existing"], todo, seen)
         self.assertEqual(added, ["new"])
         self.assertEqual(list(todo), ["existing", "new"])
-        self.assertEqual(loop.enqueue_tasks(["new"], todo, seen), [])
+        self.assertEqual(tasks.enqueue_tasks(["new"], todo, seen), [])
 
     def test_enqueue_front_preserves_order(self):
         todo = deque(["existing"])
         seen = set()
-        added = loop.enqueue_tasks(["first", "second"], todo, seen, front=True)
+        added = tasks.enqueue_tasks(["first", "second"], todo, seen, front=True)
         self.assertEqual(added, ["first", "second"])
         self.assertEqual(list(todo), ["first", "second", "existing"])
 
@@ -86,8 +87,8 @@ class LoopTests(unittest.TestCase):
         with (
             patch.object(loop, "current_branch", return_value="master"),
             patch.object(loop, "load_todo", return_value=(todo, done)),
-            patch.object(loop, "save_todo"),
-            patch.object(loop, "commit_todo"),
+            patch.object(tasks, "save_todo"),
+            patch.object(tasks, "commit_todo"),
             patch.object(loop, "check_base_branch"),
             patch.object(loop, "triage_task", side_effect=triage),
             patch.object(loop, "ensure_worktree", return_value=(Path("/tmp"), "branch")),
@@ -122,8 +123,8 @@ class FinalizeTests(unittest.TestCase):
                 patch.object(loop, "run", side_effect=fake_run),
                 patch.object(loop, "git", return_value=completed),
                 patch.object(gitops, "git", return_value=completed),
-                patch.object(loop, "save_todo"),
-                patch.object(loop, "commit_todo"),
+                patch.object(tasks, "save_todo"),
+                patch.object(tasks, "commit_todo"),
             ):
                 loop.finalize("task", worktree, "task/branch", "master", deque(), [])
 
@@ -186,9 +187,9 @@ class TodoFileTests(unittest.TestCase):
     def test_round_trip_and_atomic_save(self):
         with tempfile.TemporaryDirectory() as directory:
             todo_path = Path(directory) / "todo.md"
-            with patch.object(loop, "TODO", todo_path):
-                loop.save_todo(deque(["pending one", "pending two"]), ["finished"])
-                pending, done = loop.load_todo()
+            with patch.object(tasks, "TODO", todo_path):
+                tasks.save_todo(deque(["pending one", "pending two"]), ["finished"])
+                pending, done = tasks.load_todo()
 
             self.assertEqual(list(pending), ["pending one", "pending two"])
             self.assertEqual(done, ["finished"])
@@ -216,8 +217,8 @@ class CommitCoAuthorTests(unittest.TestCase):
                 patch.object(
                     loop, "run", return_value=SimpleNamespace(returncode=0, stdout="", stderr="")
                 ),
-                patch.object(loop, "save_todo"),
-                patch.object(loop, "commit_todo"),
+                patch.object(tasks, "save_todo"),
+                patch.object(tasks, "commit_todo"),
                 patch.object(maki, "MAKI", SimpleNamespace(model="llama-cpp/qwen4-35b-a3b-ud-iq4_xs")),
             ):
                 loop.finalize("task", worktree, "task/branch", "master", deque(), [])
@@ -243,11 +244,11 @@ class TodoCommitTests(unittest.TestCase):
             todo_path = Path(directory) / "todo.md"
             commands = []
             with (
-                patch.object(loop, "TODO", todo_path),
+                patch.object(tasks, "TODO", todo_path),
                 patch.object(gitops, "git", side_effect=self.make_fake_git(commands, staged=1)),
                 redirect_stdout(io.StringIO()),
             ):
-                loop.save_todo_safe(deque(["pending one"]), ["finished"])
+                tasks.save_todo_safe(deque(["pending one"]), ["finished"])
 
             self.assertEqual(
                 todo_path.read_text(),
@@ -262,11 +263,11 @@ class TodoCommitTests(unittest.TestCase):
             todo_path = Path(directory) / "todo.md"
             commands = []
             with (
-                patch.object(loop, "TODO", todo_path),
+                patch.object(tasks, "TODO", todo_path),
                 patch.object(gitops, "git", side_effect=self.make_fake_git(commands, staged=0)),
                 redirect_stdout(io.StringIO()),
             ):
-                loop.save_todo_safe(deque(["pending one"]), [])
+                tasks.save_todo_safe(deque(["pending one"]), [])
 
             self.assertFalse([cmd for cmd in commands if cmd[1] == "commit"])
 
@@ -274,11 +275,11 @@ class TodoCommitTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             todo_path = Path(directory) / "todo.md"
             with (
-                patch.object(loop, "TODO", todo_path),
+                patch.object(tasks, "TODO", todo_path),
                 patch.object(gitops, "git", side_effect=loop.TaskFailure("git is broken")),
                 redirect_stdout(io.StringIO()) as captured,
             ):
-                loop.save_todo_safe(deque(["one"]), [])
+                tasks.save_todo_safe(deque(["one"]), [])
 
             self.assertIn("could not commit", captured.getvalue())
 
@@ -506,8 +507,8 @@ class FailureHandlingTests(unittest.TestCase):
         with (
             patch.object(loop, "current_branch", return_value="master"),
             patch.object(loop, "load_todo", return_value=(todo, done)),
-            patch.object(loop, "save_todo"),
-            patch.object(loop, "commit_todo"),
+            patch.object(tasks, "save_todo"),
+            patch.object(tasks, "commit_todo"),
             patch.object(loop, "check_base_branch"),
             patch.object(loop, "triage_task", return_value=None),
             patch.object(loop, "ensure_worktree", return_value=(Path("/tmp"), "branch")),
@@ -534,8 +535,8 @@ class FailureHandlingTests(unittest.TestCase):
         with (
             patch.object(loop, "current_branch", return_value="master"),
             patch.object(loop, "load_todo", return_value=(todo, done)),
-            patch.object(loop, "save_todo"),
-            patch.object(loop, "commit_todo"),
+            patch.object(tasks, "save_todo"),
+            patch.object(tasks, "commit_todo"),
             patch.object(loop, "check_base_branch"),
             patch.object(loop, "triage_task", return_value=None),
             patch.object(loop, "ensure_worktree", return_value=(Path("/tmp"), "branch")),
@@ -555,8 +556,8 @@ class FailureHandlingTests(unittest.TestCase):
         with (
             patch.object(loop, "current_branch", return_value="master"),
             patch.object(loop, "load_todo", return_value=(deque(), [])),
-            patch.object(loop, "save_todo"),
-            patch.object(loop, "commit_todo"),
+            patch.object(tasks, "save_todo"),
+            patch.object(tasks, "commit_todo"),
             patch.object(
                 loop, "idle_tasks", side_effect=[loop.TaskFailure("maki down"), []]
             ) as idle,
