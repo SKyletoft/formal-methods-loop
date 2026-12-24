@@ -55,7 +55,7 @@ class QueueTests(unittest.TestCase):
 class TriageTests(unittest.TestCase):
     def test_retries_unusable_triage_response(self):
         with patch.object(
-            loop, "maki_plan", side_effect=["I cannot decide", "- [ ] first\n- [ ] second"]
+            workflow, "maki_plan", side_effect=["I cannot decide", "- [ ] first\n- [ ] second"]
         ) as maki_plan:
             with redirect_stdout(io.StringIO()):
                 self.assertEqual(workflow.triage_task("task"), ["first", "second"])
@@ -462,12 +462,12 @@ class ProofSpecGateTests(unittest.TestCase):
             with (
                 patch.object(workflow, "maki_execute", side_effect=["done", "done"]) as execute,
                 patch.object(
-                    loop,
+                    workflow,
                     "proof_spec_violations",
                     side_effect=[["backend/ImplProofs.agda: 'x' proves nothing against the spec"], []],
                 ),
                 patch.object(
-                    loop, "changed_agda_files", return_value=["backend/ImplProofs.agda"]
+                    workflow, "changed_agda_files", return_value=["backend/ImplProofs.agda"]
                 ),
                 patch.object(workflow, "snapshot_worktree", return_value=("", {})),
                 patch.object(workflow, "ensure_worktree_unchanged"),
@@ -561,7 +561,7 @@ class FailureHandlingTests(unittest.TestCase):
             patch.object(tasks, "save_todo"),
             patch.object(tasks, "commit_todo"),
             patch.object(
-                loop, "idle_tasks", side_effect=[errors.TaskFailure("maki down"), []]
+                workflow, "idle_tasks", side_effect=[errors.TaskFailure("maki down"), []]
             ) as idle,
             redirect_stdout(io.StringIO()),
         ):
