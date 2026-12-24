@@ -1,0 +1,160 @@
+import json
+import os
+import shutil
+import tempfile
+import urllib.error
+import urllib.request
+import uuid
+from pathlib import Path
+
+from config import ROOT
+from display import command_line, fail, log, log_prompt
+from errors import TaskFailure
+from gitops import run
+
+ALL_TOOLS = "index webfetch websearch bash batch grep glob skill question todo_write read write edit multiedit edit_lines memory task_stop task_message task code_execution view_image list".split()
+PROFILES = {
+    "plan": {"index", "read", "grep", "glob", "list"},
+    "exec": {"index", "read", "write", "edit", "multiedit", "edit_lines", "bash", "grep", "glob", "list"},
+    "check": {"index", "read", "bash", "grep", "glob", "list"},
+}
+
+
+def maki_state_dir():
+    xdg_state = os.environ.get("XDG_STATE_HOME")
+    base = Path(xdg_state).expanduser() if xdg_state else Path.home() / ".local" / "state"
+    candidate = base / "maki"
+    if candidate.exists():
+        return candidate
+    legacy = Path.home() / ".maki"
+    if legacy.exists():
+        return legacy
+    return candidate
+
+
+def read_maki_api_key(path):
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        fail(f"maki OpenRouter credentials not found at {path}; run `maki auth login openrouter`")
+    except (OSError, json.JSONDecodeError) as error:
+        fail(f"could not read maki OpenRouter credentials at {path}: {error}")
+    key = data.get("api_key") if isinstance(data, dict) else None
+    if not isinstance(key, str) or not key:
+        fail(f"maki OpenRouter credentials at {path} have no api_key")
+    return key
+
+
+class Maki:
+    def __init__(self, model=None, thinking=None):
+        self.model = model
+        self.thinking = thinking
+        self.api_key = None
+        self.env = None
+        self._tmp = None
+
+    def __enter__(self):
+        source = maki_state_dir()
+        auth = source / "auth" / "openrouter.json"
+        self.api_key = read_maki_api_key(auth)
+        if not self.model:
+            model_file = source / "model"
+            if model_file.is_file():
+                self.model = model_file.read_text(encoding="utf-8").strip() or None
+        self._tmp = tempfile.TemporaryDirectory(prefix="fmloop-maki-")
+        state_root = Path(self._tmp.name) / "state"
+        state_dir = state_root / "maki"
+        auth_dir = state_dir / "auth"
+        auth_dir.mkdir(parents=True, mode=0o700)
+        shutil.copyfile(auth, auth_dir / "openrouter.json")
+        os.chmod(auth_dir / "openrouter.json", 0o600)
+        if self.thinking is not None:
+            (state_dir / "thinking").write_text(self.thinking, encoding="utf-8")
+        else:
+            source_thinking = source / "thinking"
+            if source_thinking.is_file():
+                self.thinking = source_thinking.read_text(encoding="utf-8").strip() or None
+                shutil.copyfile(source_thinking, state_dir / "thinking")
+        self.env = os.environ.copy()
+        self.env["XDG_STATE_HOME"] = str(state_root)
+        self.env.pop("OPENROUTER_API_KEY", None)
+        log(f"maki: model={self.model or 'default'}, thinking={self.thinking or 'default'}")
+        return self
+
+    def __exit__(self, *args):
+        if self._tmp is not None:
+            self._tmp.cleanup()
+            self._tmp = None
+
+
+MAKI = None
+
+
+def call_maki(prompt, profile, cwd=ROOT):
+    if MAKI is None:
+        fail("maki runtime is not initialized")
+    allowed = PROFILES[profile]
+    cmd = [
+        "maki", "--print", "--trust", "--no-plugins", "--exit-on-done",
+        "--session-id", str(uuid.uuid4()),
+        "--allowed-tools", ",".join(t for t in ALL_TOOLS if t in allowed),
+        "--disallowed-tools", ",".join(t for t in ALL_TOOLS if t not in allowed),
+    ]
+    if MAKI.model:
+        cmd.extend(["--model", MAKI.model])
+    cmd.extend(["--", prompt])
+    log(command_line(cmd[:-1] + ["--", f"<{profile} prompt>"]))
+    log_prompt(profile, prompt)
+    result = run(cmd, cwd=cwd, env=MAKI.env, log_cmd=False)
+    return result.stdout.strip()
+
+
+def maki_plan(prompt, cwd=ROOT):
+    return call_maki(prompt, "plan", cwd)
+
+
+def maki_execute(prompt, cwd=ROOT):
+    return call_maki(prompt, "exec", cwd)
+
+
+def maki_check(prompt, cwd=ROOT):
+    return call_maki(prompt, "check", cwd)
+
+
+def jev(question, alternatives):
+    if MAKI is None:
+        fail("maki runtime is not initialized")
+    key = MAKI.api_key
+    payload = {
+        "model": os.environ.get("JEV_MODEL", "typesafe/jev-1.14"),
+        "state": question,
+        "questions": {
+            "decision": {
+                "type": "choice",
+                "instructions": "Which option best answers the question in the state?",
+                "criteria": {choice: choice for choice in alternatives},
+            }
+        },
+    }
+    request = urllib.request.Request(
+        os.environ.get("JEV_URL", "https://openrouter.ai/api/v1/decisions"),
+        data=json.dumps(payload).encode(),
+        headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"},
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(request, timeout=120) as response:
+            data = json.loads(response.read().decode())
+    except urllib.error.HTTPError as error:
+        raise TaskFailure(f"jev request failed ({error.code}): {error.read().decode(errors='replace')}")
+    except Exception as error:
+        raise TaskFailure(f"jev request failed: {error}")
+    answers = data.get("answers") if isinstance(data, dict) else None
+    answer = answers.get("decision") if isinstance(answers, dict) else None
+    if not isinstance(answer, dict):
+        raise TaskFailure(f"jev returned no valid decision: {data}")
+    choice = answer.get("choice")
+    if answer.get("type") != "choice" or choice not in alternatives:
+        raise TaskFailure(f"jev returned no valid decision: {data}")
+    log(f"jev: {choice}")
+    return choice

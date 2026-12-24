@@ -11,6 +11,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 import loop
+import maki
 
 
 class TaskParsingTests(unittest.TestCase):
@@ -154,17 +155,17 @@ class MakiStateTests(unittest.TestCase):
                 os.environ,
                 {"XDG_STATE_HOME": directory, "OPENROUTER_API_KEY": "from-env"},
             ):
-                with loop.Maki(thinking="high") as maki:
-                    state = Path(maki.env["XDG_STATE_HOME"]) / "maki"
-                    self.assertEqual(maki.model, "openrouter/saved-model")
-                    self.assertEqual(maki.api_key, "from-maki")
-                    self.assertNotIn("OPENROUTER_API_KEY", maki.env)
+                with maki.Maki(thinking="high") as runtime:
+                    state = Path(runtime.env["XDG_STATE_HOME"]) / "maki"
+                    self.assertEqual(runtime.model, "openrouter/saved-model")
+                    self.assertEqual(runtime.api_key, "from-maki")
+                    self.assertNotIn("OPENROUTER_API_KEY", runtime.env)
                     self.assertEqual((state / "thinking").read_text(), "high")
                     self.assertEqual(
                         json.loads((state / "auth" / "openrouter.json").read_text())["api_key"],
                         "from-maki",
                     )
-                    state_path = Path(maki.env["XDG_STATE_HOME"])
+                    state_path = Path(runtime.env["XDG_STATE_HOME"])
             self.assertFalse(state_path.exists())
 
 
@@ -213,7 +214,7 @@ class CommitCoAuthorTests(unittest.TestCase):
                 ),
                 patch.object(loop, "save_todo"),
                 patch.object(loop, "commit_todo"),
-                patch.object(loop, "MAKI", SimpleNamespace(model="llama-cpp/qwen4-35b-a3b-ud-iq4_xs")),
+                patch.object(maki, "MAKI", SimpleNamespace(model="llama-cpp/qwen4-35b-a3b-ud-iq4_xs")),
             ):
                 loop.finalize("task", worktree, "task/branch", "master", deque(), [])
 
