@@ -150,20 +150,22 @@ def spec_changes(worktree, base_branch):
     return list_paths(worktree, "spec", base=base_branch)
 
 
-def snapshot_worktree(worktree, only_paths=None):
+def snapshot_worktree(worktree):
     tracked = git("diff", "--binary", "HEAD", cwd=worktree, check=False)
     if tracked.returncode != 0:
-        raise TaskFailure(f"could not inspect {worktree}:\n{tracked.stderr or tracked.stdout}")
-    if only_paths is None:
-        listed = git(
-            "ls-files", "--others", "--exclude-standard", "-z",
-            cwd=worktree, check=False,
+        raise TaskFailure(
+            f"could not inspect {worktree}:\n{tracked.stderr or tracked.stdout}"
         )
-        if listed.returncode != 0:
-            raise TaskFailure(f"could not list untracked files in {worktree}:\n{listed.stderr or listed.stdout}")
-        paths = [path for path in listed.stdout.split("\0") if path]
-    else:
-        paths = sorted(only_paths)
+    listed = git(
+        "ls-files", "--others", "--exclude-standard", "-z",
+        cwd=worktree, check=False,
+    )
+    if listed.returncode != 0:
+        raise TaskFailure(
+            f"could not list untracked files in {worktree}:\n"
+            f"{listed.stderr or listed.stdout}"
+        )
+    paths = [path for path in listed.stdout.split("\0") if path]
     hashes = {}
     for rel in paths:
         path = worktree / rel
@@ -180,9 +182,10 @@ def snapshot_worktree(worktree, only_paths=None):
 
 
 def ensure_worktree_unchanged(worktree, before, label):
-    tracked, hashes = snapshot_worktree(worktree, only_paths=before[1].keys())
-    if tracked != before[0] or hashes != before[1]:
-        raise TaskFailure(f"{label} review modified files in {worktree}; reviews must be read-only")
+    if snapshot_worktree(worktree) != before:
+        raise TaskFailure(
+            f"{label} review modified files in {worktree}; reviews must be read-only"
+        )
 
 
 def ensure_commit_trailers(worktree, base_branch, trailer):

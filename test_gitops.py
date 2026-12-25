@@ -1,7 +1,11 @@
 import io
 import sys
+import tempfile
 import unittest
 from contextlib import redirect_stdout
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
 
 import gitops
 from errors import TaskFailure
@@ -22,6 +26,18 @@ class RunFailureTests(unittest.TestCase):
         with redirect_stdout(io.StringIO()):
             with self.assertRaises(TaskFailure):
                 gitops.run([sys.executable, "-c", "raise SystemExit(1)"])
+
+
+class WorktreeSnapshotTests(unittest.TestCase):
+    def test_review_creating_untracked_file_is_detected(self):
+        with tempfile.TemporaryDirectory() as directory:
+            worktree = Path(directory)
+            completed = SimpleNamespace(returncode=0, stdout="", stderr="")
+            with patch.object(gitops, "git", return_value=completed):
+                before = gitops.snapshot_worktree(worktree)
+                (worktree / "new.txt").write_text("created by review\n")
+                with self.assertRaises(TaskFailure):
+                    gitops.ensure_worktree_unchanged(worktree, before, "tests")
 
 
 if __name__ == "__main__":
