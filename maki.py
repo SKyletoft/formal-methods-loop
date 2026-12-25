@@ -69,6 +69,8 @@ class Maki:
         self.thinking = thinking
         self.env = None
         self._tmp = None
+        self._auth_template = None
+        self._thinking_envs = {}
 
     def __enter__(self):
         source = maki_state_dir()
@@ -83,6 +85,8 @@ class Maki:
         if not explicit_thinking and source_thinking.is_file():
             self.thinking = source_thinking.read_text(encoding="utf-8").strip() or None
         self._tmp = tempfile.TemporaryDirectory(prefix="fmloop-maki-")
+        self._auth_template = None
+        self._thinking_envs = {}
         hooks = Path(self._tmp.name) / "hooks"
         hooks.mkdir()
         hook = hooks / "prepare-commit-msg"
@@ -111,6 +115,7 @@ class Maki:
             auth_dir.mkdir(parents=True, mode=0o700)
             shutil.copyfile(auth, auth_dir / "openrouter.json")
             os.chmod(auth_dir / "openrouter.json", 0o600)
+            self._auth_template = auth_dir / "openrouter.json"
             if explicit_thinking:
                 (state_dir / "thinking").write_text(self.thinking, encoding="utf-8")
             elif source_thinking.is_file():
@@ -120,6 +125,24 @@ class Maki:
             backend = "maki"
         log(f"{backend}: model={self.model or 'default'}, thinking={self.thinking or 'default'}")
         return self
+
+    def env_for_thinking(self, thinking=None):
+        if thinking is None or thinking == self.thinking:
+            return self.env
+        env = self._thinking_envs.get(thinking)
+        if env is not None:
+            return env
+        state_root = Path(self._tmp.name) / f"thinking-{len(self._thinking_envs)}"
+        state_dir = state_root / "maki"
+        auth_dir = state_dir / "auth"
+        auth_dir.mkdir(parents=True, mode=0o700)
+        shutil.copyfile(self._auth_template, auth_dir / "openrouter.json")
+        os.chmod(auth_dir / "openrouter.json", 0o600)
+        (state_dir / "thinking").write_text(thinking, encoding="utf-8")
+        env = dict(self.env)
+        env["XDG_STATE_HOME"] = str(state_root)
+        self._thinking_envs[thinking] = env
+        return env
 
     def __exit__(self, *args):
         if self._tmp is not None:
@@ -144,7 +167,7 @@ def _maki_invocation(prompt, profile):
     return cmd
 
 
-def _claude_invocation(prompt, profile):
+def _claude_invocation(prompt, profile, thinking=None):
     spec = claude_model_spec(MAKI.model)
     tools = CLAUDE_PROFILES[profile]
     cmd = [
@@ -157,7 +180,8 @@ def _claude_invocation(prompt, profile):
     cmd.extend(tools)
     cmd.extend(["--disallowedTools", "mcp__*"])
     env = dict(MAKI.env)
-    thinking = MAKI.thinking
+    if thinking is None:
+        thinking = MAKI.thinking
     if thinking in {"low", "medium", "high", "xhigh", "max"}:
         cmd.extend(["--effort", thinking])
     elif thinking == "minimal":
@@ -175,14 +199,14 @@ def _log_call(cmd, profile, prompt):
     log_prompt(profile, prompt)
 
 
-def _prepare_call(prompt, profile):
+def _prepare_call(prompt, profile, thinking=None):
     if MAKI is None:
         fail("maki runtime is not initialized")
     if claude_model_spec(MAKI.model) is not None:
-        cmd, env = _claude_invocation(prompt, profile)
+        cmd, env = _claude_invocation(prompt, profile, thinking)
         backend = "claude"
     else:
-        cmd, env = _maki_invocation(prompt, profile), MAKI.env
+        cmd, env = _maki_invocation(prompt, profile), MAKI.env_for_thinking(thinking)
         backend = "maki"
     _log_call(cmd, profile, prompt)
     return cmd, env, backend
@@ -208,28 +232,28 @@ async def _run_call_async(cmd, env, backend, cwd):
     return result.stdout.strip()
 
 
-def call_maki(prompt, profile, cwd=ROOT):
-    cmd, env, backend = _prepare_call(prompt, profile)
+def call_maki(prompt, profile, cwd=ROOT, thinking=None):
+    cmd, env, backend = _prepare_call(prompt, profile, thinking)
     return _run_call(cmd, env, backend, cwd)
 
 
-async def call_maki_async(prompt, profile, cwd=ROOT):
-    cmd, env, backend = _prepare_call(prompt, profile)
+async def call_maki_async(prompt, profile, cwd=ROOT, thinking=None):
+    cmd, env, backend = _prepare_call(prompt, profile, thinking)
     return await _run_call_async(cmd, env, backend, cwd)
 
 
-def call_claude(prompt, profile, cwd=ROOT):
+def call_claude(prompt, profile, cwd=ROOT, thinking=None):
     if MAKI is None:
         fail("maki runtime is not initialized")
-    cmd, env = _claude_invocation(prompt, profile)
+    cmd, env = _claude_invocation(prompt, profile, thinking)
     _log_call(cmd, profile, prompt)
     return _run_call(cmd, env, "claude", cwd)
 
 
-async def call_claude_async(prompt, profile, cwd=ROOT):
+async def call_claude_async(prompt, profile, cwd=ROOT, thinking=None):
     if MAKI is None:
         fail("maki runtime is not initialized")
-    cmd, env = _claude_invocation(prompt, profile)
+    cmd, env = _claude_invocation(prompt, profile, thinking)
     _log_call(cmd, profile, prompt)
     return await _run_call_async(cmd, env, "claude", cwd)
 
@@ -238,8 +262,8 @@ async def maki_plan(prompt, cwd=ROOT):
     return await call_maki_async(prompt, "plan", cwd)
 
 
-async def maki_execute(prompt, cwd=ROOT):
-    return await call_maki_async(prompt, "exec", cwd)
+async def maki_execute(prompt, cwd=ROOT, thinking=None):
+    return await call_maki_async(prompt, "exec", cwd, thinking=thinking)
 
 
 async def maki_check(prompt, cwd=ROOT):

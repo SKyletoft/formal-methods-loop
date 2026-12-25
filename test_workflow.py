@@ -304,6 +304,31 @@ class ExecuteAndReviewTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("proves nothing against the spec", execute.call_args_list[1].args[0])
         self.assertEqual(check.call_count, 2)
 
+    async def test_first_attempt_thinking_override_is_dropped_after_rejection(self):
+        with tempfile.TemporaryDirectory() as directory:
+            worktree = Path(directory)
+            with (
+                patch.object(workflow, "maki_execute", side_effect=["done", "done"]) as execute,
+                patch.object(workflow, "static_check_violations", side_effect=[["bad"], []]),
+                patch.object(workflow, "snapshot_worktree", return_value=("", {})),
+                patch.object(workflow, "ensure_worktree_unchanged"),
+                patch.object(workflow, "maki_check", side_effect=["looks good", "accept"]),
+                redirect_stdout(io.StringIO()),
+            ):
+                await workflow.execute_and_review(
+                    "task",
+                    "plan",
+                    worktree,
+                    "implementation",
+                    "exec prompt",
+                    "review prompt",
+                    "accept?",
+                    first_attempt_thinking="low",
+                )
+
+        self.assertEqual(execute.call_args_list[0].kwargs.get("thinking"), "low")
+        self.assertNotIn("thinking", execute.call_args_list[1].kwargs)
+
     async def test_static_check_failure_skips_review_and_retries_with_feedback(self):
         with tempfile.TemporaryDirectory() as directory:
             worktree = Path(directory)
@@ -432,6 +457,8 @@ class RunTaskTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(execute.call_count, 2)
         self.assertTrue(execute.call_args_list[0].kwargs["check_proofs"])
         self.assertTrue(execute.call_args_list[0].kwargs["expect_failing_tests"])
+        self.assertNotIn("first_attempt_thinking", execute.call_args_list[0].kwargs)
+        self.assertEqual(execute.call_args_list[1].kwargs["first_attempt_thinking"], "low")
         self.assertFalse(execute.call_args_list[1].kwargs.get("expect_failing_tests", False))
 
 

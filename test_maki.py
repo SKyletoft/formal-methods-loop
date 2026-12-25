@@ -25,7 +25,10 @@ def make_state(directory, api_key="from-maki", model=None, thinking=None, auth=T
     return source
 
 
-def call_runtime(model="claude/opus", thinking=None, profile="exec", stdout="  result  \n"):
+def call_runtime(
+    model="claude/opus", thinking=None, profile="exec", stdout="  result  \n",
+    call_thinking=None,
+):
     with tempfile.TemporaryDirectory() as directory:
         make_state(directory, model=model)
         with patch.dict(
@@ -42,7 +45,7 @@ def call_runtime(model="claude/opus", thinking=None, profile="exec", stdout="  r
                      patch.object(maki, "run", return_value=completed) as run, \
                      patch.object(maki, "log_prompt"), \
                      redirect_stdout(io.StringIO()):
-                    output = maki.call_maki("do the task", profile)
+                    output = maki.call_maki("do the task", profile, thinking=call_thinking)
                 return output, run.call_args, runtime
 
 
@@ -198,6 +201,11 @@ class ClaudeCallTests(unittest.TestCase):
                 self.assertEqual(env["MAX_THINKING_TOKENS"], expected_tokens)
                 self.assertEqual(runtime.env["MAX_THINKING_TOKENS"], "parent")
 
+    def test_call_thinking_override_uses_effort(self):
+        _, call, _ = call_runtime(thinking="high", call_thinking="low")
+        cmd = call.args[0]
+        self.assertEqual(cmd[cmd.index("--effort") + 1], "low")
+
     def test_maki_model_still_uses_maki_command(self):
         output, call, runtime = call_runtime(model="openrouter/saved-model", thinking="high")
         self.assertEqual(output, "result")
@@ -255,6 +263,47 @@ class ClaudeCallTests(unittest.TestCase):
                         with self.assertRaises(TaskFailure) as caught:
                             maki.call_maki("do the task", "exec")
                         self.assertIn("maki", str(caught.exception))
+
+
+class ThinkingOverrideTests(unittest.TestCase):
+    def test_maki_override_uses_separate_state_dir(self):
+        with tempfile.TemporaryDirectory() as directory:
+            make_state(directory, model="openrouter/saved-model")
+            with patch.dict(os.environ, {"XDG_STATE_HOME": directory}):
+                with maki.Maki(thinking="high") as runtime:
+                    default_env = runtime.env
+                    override = runtime.env_for_thinking("low")
+                    self.assertIsNot(override, default_env)
+                    self.assertEqual(
+                        (Path(override["XDG_STATE_HOME"]) / "maki" / "thinking").read_text(),
+                        "low",
+                    )
+                    self.assertEqual(
+                        (Path(default_env["XDG_STATE_HOME"]) / "maki" / "thinking").read_text(),
+                        "high",
+                    )
+                    self.assertTrue(
+                        (
+                            Path(override["XDG_STATE_HOME"])
+                            / "maki"
+                            / "auth"
+                            / "openrouter.json"
+                        ).is_file()
+                    )
+                    self.assertIs(runtime.env_for_thinking("low"), override)
+                    self.assertIs(runtime.env_for_thinking(None), default_env)
+                    self.assertIs(runtime.env_for_thinking("high"), default_env)
+                    completed = SimpleNamespace(stdout="done\n")
+                    with patch.object(maki, "MAKI", runtime), \
+                         patch.object(maki, "run", return_value=completed) as run, \
+                         patch.object(maki, "log_prompt"), \
+                         redirect_stdout(io.StringIO()):
+                        maki.call_maki("do the task", "exec", thinking="low")
+                    env = run.call_args.kwargs["env"]
+                    self.assertEqual(
+                        (Path(env["XDG_STATE_HOME"]) / "maki" / "thinking").read_text(),
+                        "low",
+                    )
 
 
 class AsyncCallTests(unittest.IsolatedAsyncioTestCase):

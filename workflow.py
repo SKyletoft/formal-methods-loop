@@ -168,11 +168,17 @@ async def execute_and_review(
     accept_question,
     check_proofs=False,
     expect_failing_tests=False,
+    first_attempt_thinking=None,
 ):
     feedback = ""
     for attempt in range(1, MAX_ATTEMPTS + 1):
         log(f"{label}: attempt {attempt}/{MAX_ATTEMPTS}")
-        output = await maki_execute(execute_prompt + feedback, worktree)
+        if attempt == 1 and first_attempt_thinking is not None:
+            output = await maki_execute(
+                execute_prompt + feedback, worktree, thinking=first_attempt_thinking
+            )
+        else:
+            output = await maki_execute(execute_prompt + feedback, worktree)
         if output.upper().startswith("SPEC_FIX"):
             raise SpecFix(output)
         if check_proofs:
@@ -320,6 +326,7 @@ async def run_task(task, base_branch, todo, seen, done, lock=None):
         prompts.IMPL_EXECUTE.format(task=task, plan=plan, spec=prompts.SPEC_RULE),
         prompts.IMPL_REVIEW.format(task=task, plan=plan),
         prompts.IMPL_ACCEPT,
+        first_attempt_thinking="low",
     )
     await finalize(task, worktree, branch, base_branch, todo, done, lock)
     return True
