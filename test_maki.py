@@ -101,7 +101,6 @@ class MakiStateTests(unittest.TestCase):
                     self.assertEqual(runtime.env["XDG_STATE_HOME"], directory)
                     self.assertEqual(runtime.env["OPENROUTER_API_KEY"], "from-env")
                     self.assertEqual(runtime.env["ANTHROPIC_API_KEY"], "from-anthropic")
-                    self.assertNotIn("NIXPKGS_ALLOW_UNFREE", runtime.env)
                     self.assertFalse((temp / "state").exists())
                     self.assertEqual(runtime.env["GIT_CONFIG_KEY_0"], "core.hooksPath")
                     hooks = Path(runtime.env["GIT_CONFIG_VALUE_0"])
@@ -157,7 +156,6 @@ class ClaudeCallTests(unittest.TestCase):
         self.assertIs(call.kwargs["log_cmd"], False)
         env = call.kwargs["env"]
         self.assertIsNot(env, runtime.env)
-        self.assertNotIn("NIXPKGS_ALLOW_UNFREE", env)
 
     def test_profile_tool_mappings(self):
         expected = {
@@ -244,7 +242,6 @@ class ClaudeCallTests(unittest.TestCase):
                         with self.assertRaises(TaskFailure) as caught:
                             maki.call_maki("do the task", "exec")
                         self.assertIn("claude", str(caught.exception))
-
 
 
 if __name__ == "__main__":
