@@ -145,7 +145,9 @@ def render_markdown(text, color=False):
         elif (match := MARKDOWN_QUOTE_RE.match(line)):
             lines.append(ansi("│ ", "dim", color) + render_inline(match.group(1), color))
         elif (match := MARKDOWN_LIST_RE.match(line)):
-            lines.append(match.group(1) + match.group(2) + " " + render_inline(match.group(3), color))
+            lines.append(
+                match.group(1) + match.group(2) + " " + render_inline(match.group(3), color)
+            )
         else:
             lines.append(render_inline(line, color))
     return lines

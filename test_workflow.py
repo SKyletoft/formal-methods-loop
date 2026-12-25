@@ -141,11 +141,17 @@ class CommitCoAuthorTests(unittest.TestCase):
                 patch.object(workflow, "git", side_effect=fake_git),
                 patch.object(gitops, "git", side_effect=fake_git),
                 patch.object(
-                    workflow, "run", return_value=SimpleNamespace(returncode=0, stdout="", stderr="")
+                    workflow,
+                    "run",
+                    return_value=SimpleNamespace(returncode=0, stdout="", stderr=""),
                 ),
                 patch.object(tasks, "save_todo"),
                 patch.object(tasks, "commit_todo"),
-                patch.object(maki, "MAKI", SimpleNamespace(model="llama-cpp/qwen4-35b-a3b-ud-iq4_xs")),
+                patch.object(
+                    maki,
+                    "MAKI",
+                    SimpleNamespace(model="llama-cpp/qwen4-35b-a3b-ud-iq4_xs"),
+                ),
             ):
                 workflow.finalize("task", worktree, "task/branch", "master", deque(), [])
 
@@ -178,11 +184,17 @@ class CommitCoAuthorTests(unittest.TestCase):
                 patch.object(workflow, "git", side_effect=fake_git),
                 patch.object(gitops, "git", side_effect=fake_git),
                 patch.object(
-                    workflow, "run", return_value=SimpleNamespace(returncode=0, stdout="", stderr="")
+                    workflow,
+                    "run",
+                    return_value=SimpleNamespace(returncode=0, stdout="", stderr=""),
                 ),
                 patch.object(tasks, "save_todo"),
                 patch.object(tasks, "commit_todo"),
-                patch.object(maki, "MAKI", SimpleNamespace(model="llama-cpp/qwen4-35b-a3b-ud-iq4_xs")),
+                patch.object(
+                    maki,
+                    "MAKI",
+                    SimpleNamespace(model="llama-cpp/qwen4-35b-a3b-ud-iq4_xs"),
+                ),
             ):
                 workflow.finalize("task", worktree, "task/branch", "master", deque(), [])
 
@@ -203,7 +215,10 @@ class ExecuteAndReviewTests(unittest.TestCase):
                 patch.object(
                     workflow,
                     "proof_spec_violations",
-                    side_effect=[["backend/ImplProofs.agda: 'x' proves nothing against the spec"], []],
+                    side_effect=[
+                        ["backend/ImplProofs.agda: 'x' proves nothing against the spec"],
+                        [],
+                    ],
                 ),
                 patch.object(
                     workflow, "changed_agda_files", return_value=["backend/ImplProofs.agda"]

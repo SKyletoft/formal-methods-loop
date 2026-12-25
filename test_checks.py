@@ -119,14 +119,22 @@ class StaticCheckTests(unittest.TestCase):
         (worktree / "backend" / "ImplProofs.agda").write_text("module ImplProofs where\n")
         violations, calls = self.run_checks(
             worktree,
-            [completed(), completed(), completed(returncode=101, stderr="error[E0425]\n"), completed()],
+            [
+                completed(),
+                completed(),
+                completed(returncode=101, stderr="error[E0425]\n"),
+                completed(),
+            ],
             expect_failing_tests=True,
         )
         self.assertEqual(len(violations), 1)
         self.assertIn("cargo test --no-run", violations[0])
         self.assertIn("tests must compile", violations[0])
         self.assertNotIn(
-            ["nix", "develop", "--command", "cargo", "test", "--manifest-path", "backend/Cargo.toml"],
+            [
+                "nix", "develop", "--command", "cargo", "test",
+                "--manifest-path", "backend/Cargo.toml",
+            ],
             [cmd for cmd, _, _ in calls],
         )
 
@@ -215,7 +223,10 @@ class StaticCheckTests(unittest.TestCase):
         ):
             violations = checks.static_check_violations(worktree)
         self.assertTrue(
-            any("ImplProofs.agda:2" in violation and "postulate" in violation for violation in violations)
+            any(
+                "ImplProofs.agda:2" in violation and "postulate" in violation
+                for violation in violations
+            )
         )
 
     def test_output_is_bounded(self):

@@ -74,7 +74,11 @@ def load_todo():
 
 
 def save_todo(todo, done):
-    lines = ["# Tasks", ""] + [f"- [ ] {task}" for task in todo] + [f"- [x] {task}" for task in done]
+    lines = (
+        ["# Tasks", ""]
+        + [f"- [ ] {task}" for task in todo]
+        + [f"- [x] {task}" for task in done]
+    )
     fd, tmp = tempfile.mkstemp(prefix=f".{TODO.name}.", suffix=".tmp", dir=TODO.parent)
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as handle:

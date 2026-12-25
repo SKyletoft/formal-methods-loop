@@ -11,10 +11,17 @@ from display import command_line, fail, log, log_prompt, log_session_status
 from errors import TaskFailure
 from gitops import model_trailer, run
 
-ALL_TOOLS = "index webfetch websearch bash batch grep glob skill question todo_write read write edit multiedit edit_lines memory task_stop task_message task code_execution view_image list".split()
+ALL_TOOLS = (
+    "index webfetch websearch bash batch grep glob skill question todo_write "
+    "read write edit multiedit edit_lines memory task_stop task_message task "
+    "code_execution view_image list"
+).split()
 PROFILES = {
     "plan": {"index", "read", "grep", "glob", "list"},
-    "exec": {"index", "read", "write", "edit", "multiedit", "edit_lines", "bash", "grep", "glob", "list"},
+    "exec": {
+        "index", "read", "write", "edit", "multiedit", "edit_lines",
+        "bash", "grep", "glob", "list",
+    },
     "check": {"index", "read", "bash", "grep", "glob", "list"},
 }
 CLAUDE_PROFILES = {

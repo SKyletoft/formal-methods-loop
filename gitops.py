@@ -121,7 +121,9 @@ def ensure_worktree(task, base_branch):
             "worktree", "add", "-b", branch, str(worktree), base_branch, check=False
         )
     if result.returncode != 0:
-        raise TaskFailure(f"could not create worktree {worktree}:\n{result.stderr or result.stdout}")
+        raise TaskFailure(
+            f"could not create worktree {worktree}:\n{result.stderr or result.stdout}"
+        )
     return worktree, branch
 
 
