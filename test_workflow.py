@@ -184,6 +184,7 @@ class ExecuteAndReviewTests(unittest.TestCase):
                 patch.object(
                     workflow, "changed_agda_files", return_value=["backend/ImplProofs.agda"]
                 ),
+                patch.object(workflow, "static_check_violations", return_value=[]),
                 patch.object(workflow, "snapshot_worktree", return_value=("", {})),
                 patch.object(workflow, "ensure_worktree_unchanged"),
                 patch.object(workflow, "maki_check", return_value="looks good") as check,
@@ -204,6 +205,57 @@ class ExecuteAndReviewTests(unittest.TestCase):
         self.assertEqual(execute.call_count, 2)
         self.assertIn("proves nothing against the spec", execute.call_args_list[1].args[0])
         self.assertEqual(check.call_count, 1)
+
+    def test_static_check_failure_skips_review_and_retries_with_feedback(self):
+        with tempfile.TemporaryDirectory() as directory:
+            worktree = Path(directory)
+            with (
+                patch.object(workflow, "maki_execute", side_effect=["done", "done"]) as execute,
+                patch.object(
+                    workflow,
+                    "static_check_violations",
+                    side_effect=[["cargo clippy failed:\nwarning: unused"], []],
+                ) as static_checks,
+                patch.object(workflow, "snapshot_worktree", return_value=("", {})) as snapshot,
+                patch.object(workflow, "ensure_worktree_unchanged"),
+                patch.object(workflow, "maki_check", return_value="looks good") as check,
+                patch.object(workflow, "jev", return_value="accept") as jev,
+                redirect_stdout(io.StringIO()),
+            ):
+                workflow.execute_and_review(
+                    "task",
+                    "plan",
+                    worktree,
+                    "implementation",
+                    "exec prompt",
+                    "review prompt",
+                    "accept?",
+                )
+
+        self.assertEqual(execute.call_count, 2)
+        self.assertIn("cargo clippy failed", execute.call_args_list[1].args[0])
+        self.assertFalse(static_checks.call_args_list[0].args[1])
+        self.assertEqual(check.call_count, 1)
+        self.assertEqual(jev.call_count, 1)
+        self.assertEqual(snapshot.call_count, 1)
+
+
+class RunTaskTests(unittest.TestCase):
+    def test_tests_stage_uses_expect_failing_tests(self):
+        with (
+            patch.object(workflow, "triage_task", return_value=None),
+            patch.object(workflow, "ensure_worktree", return_value=(Path("/tmp"), "branch")),
+            patch.object(workflow, "plan_task", return_value="plan"),
+            patch.object(workflow, "execute_and_review") as execute,
+            patch.object(workflow, "finalize"),
+            redirect_stdout(io.StringIO()),
+        ):
+            workflow.run_task("task", "master", deque(), set(), [])
+
+        self.assertEqual(execute.call_count, 2)
+        self.assertTrue(execute.call_args_list[0].kwargs["check_proofs"])
+        self.assertTrue(execute.call_args_list[0].kwargs["expect_failing_tests"])
+        self.assertFalse(execute.call_args_list[1].kwargs.get("expect_failing_tests", False))
 
 
 class FailureHandlingTests(unittest.TestCase):

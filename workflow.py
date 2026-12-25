@@ -2,6 +2,7 @@ import re
 
 import prompts
 from agda import changed_agda_files, proof_spec_violations
+from checks import static_check_violations
 from config import MAX_ATTEMPTS, ROOT
 from display import log
 from errors import SpecFix, TaskFailure
@@ -60,7 +61,15 @@ def triage_task(task):
 
 
 def execute_and_review(
-    task, plan, worktree, label, execute_prompt, review_prompt, accept_question, check_proofs=False
+    task,
+    plan,
+    worktree,
+    label,
+    execute_prompt,
+    review_prompt,
+    accept_question,
+    check_proofs=False,
+    expect_failing_tests=False,
 ):
     feedback = ""
     for attempt in range(1, MAX_ATTEMPTS + 1):
@@ -76,6 +85,13 @@ def execute_and_review(
                 )
                 log(f"{label}: rejected by proof check")
                 continue
+        violations = static_check_violations(worktree, expect_failing_tests)
+        if violations:
+            feedback = prompts.STATIC_CHECK_FAILED.format(
+                violations="\n".join(f"- {violation}" for violation in violations)
+            )
+            log(f"{label}: rejected by static checks")
+            continue
         before = snapshot_worktree(worktree)
         review = maki_check(review_prompt + feedback, worktree)
         ensure_worktree_unchanged(worktree, before, label)
@@ -164,6 +180,7 @@ def run_task(task, base_branch, todo, seen, done):
         prompts.TESTS_REVIEW.format(task=task, plan=plan, spec=prompts.SPEC_RULE),
         prompts.TESTS_ACCEPT,
         check_proofs=True,
+        expect_failing_tests=True,
     )
     execute_and_review(
         task,

@@ -36,6 +36,10 @@ PROOF_CHECK_FAILED = (
     "spec; definitions that mention nothing from the spec are only allowed "
     "as helpers used by such proofs. Fix or remove:\n{violations}"
 )
+STATIC_CHECK_FAILED = (
+    "\nStatic checks failed; fix these failures before replying done:\n"
+    "{violations}"
+)
 REVIEW_FEEDBACK = "\nPrevious review feedback:\n{review}"
 REVIEW_STATE = (
     "Task:\n{task}\n\nPlan:\n{plan}\n\nReview:\n{review}\n\n{accept_question}"
@@ -65,17 +69,21 @@ TESTS_EXECUTE = (
     "thing; remove any proof unrelated to the spec: every proof must state "
     "something about the spec, and definitions that mention nothing from the "
     "spec are only allowed as helpers used by such proofs. Do not implement "
-    "production code. Use the Nix devShell for commands. {spec} If a "
-    "required property cannot be proved, start your reply with SPEC_FIX and "
-    "explain the problem and the spec fix needed. Reply done when complete."
+    "production code: stub any new production functions or types so the "
+    "tests compile, but leave their behavior unimplemented and the tests "
+    "failing for the implementation stage. Use the Nix devShell for commands. "
+    "{spec} If a required property cannot be proved, start your reply with "
+    "SPEC_FIX and explain the problem and the spec fix needed. Reply done "
+    "when complete."
 )
 TESTS_REVIEW = (
     "Task: {task}\nPlan:\n{plan}\n\n"
-    "Review the tests and proofs in the worktree. Reject if they do not "
+    "The loop has already run cargo fmt, clippy, Agda typechecking, and "
+    "verified the tests compile and fail as expected (red phase). Focus on "
+    "spec fidelity and alignment: reject if the tests and proofs do not "
     "align with the task goal or spec, if proofs and property tests do not "
     "check the same thing, if any proof is unrelated or useless, or if a "
-    "required property is unproved. Do not modify files. Run checks with "
-    "the Nix devShell as needed. {spec}"
+    "required property is unproved. Do not modify files. {spec}"
 )
 TESTS_ACCEPT = "Should these tests and proofs be accepted?"
 IMPL_EXECUTE = (
@@ -90,10 +98,10 @@ IMPL_EXECUTE = (
 )
 IMPL_REVIEW = (
     "Task: {task}\nPlan:\n{plan}\n\n"
-    "Review the implementation in the worktree for spec fidelity, "
+    "The loop has already run cargo fmt, clippy, Agda typechecking without "
+    "postulates, and all tests passing. Focus on spec fidelity and "
+    "alignment: review the implementation in the worktree for spec fidelity, "
     "performance, DB-before-serving, persistent production DB, "
-    "dependency/flake rules, and nix run runnability. Do not modify files. "
-    "Run Agda typecheck without postulates, all tests, and clippy in the "
-    "Nix DevShell; all must pass and clippy must be lint-free."
+    "dependency/flake rules, and nix run runnability. Do not modify files."
 )
 IMPL_ACCEPT = "Should this implementation be accepted?"

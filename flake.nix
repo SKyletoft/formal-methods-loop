@@ -10,16 +10,15 @@
 				pkgs = import nixpkgs { inherit system; };
 
 				devBuildInputs = with pkgs; [ python3 git ];
-				custom-agda = pkgs.agda.withPackages (p: with p; [ standard-library ]);
 
 				sources = pkgs.lib.fileset.unions [
 					./loop.py ./config.py ./errors.py ./prompts.py ./display.py
-					./maki.py ./gitops.py ./agda.py ./tasks.py ./workflow.py
+					./maki.py ./gitops.py ./agda.py ./checks.py ./tasks.py ./workflow.py
 				];
 				all = pkgs.lib.fileset.unions [
 					sources
 					./test_loop.py ./test_display.py ./test_maki.py ./test_gitops.py
-					./test_agda.py ./test_tasks.py ./test_workflow.py
+					./test_agda.py ./test_checks.py ./test_tasks.py ./test_workflow.py
 				];
 				src = pkgs.lib.fileset.toSource { root = ./.; fileset = sources; };
 				testsSrc = pkgs.lib.fileset.toSource { root = ./.; fileset = all; };
@@ -40,6 +39,11 @@
 					python3 -m unittest discover -v
 					touch $out
 				'';
+
+				testsApp = pkgs.writeShellScriptBin "fmloop-tests" ''
+					cd ${testsSrc}
+					exec ${pkgs.python3}/bin/python3 -m unittest discover -v
+				'';
 			in {
 				devShells.default = pkgs.mkShell {
 					packages = devBuildInputs;
@@ -51,6 +55,10 @@
 				apps.default = {
 					type = "app";
 					program = "${loop}/bin/fmloop";
+				};
+				apps.tests = {
+					type = "app";
+					program = "${testsApp}/bin/fmloop-tests";
 				};
 			}
 		);

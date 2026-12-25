@@ -83,6 +83,25 @@ def changed_agda_files(worktree):
     return sorted(path for path in paths if path and not path.startswith("spec/"))
 
 
+def postulate_violations(worktree, files):
+    """Report postulate declarations in the given non-spec Agda files."""
+    violations = []
+    for rel in files:
+        if rel.startswith("spec/"):
+            continue
+        path = worktree / rel
+        if not path.is_file():
+            continue
+        try:
+            text = path.read_text(encoding="utf-8")
+        except OSError as error:
+            raise TaskFailure(f"could not read {path}: {error}")
+        for lineno, line in enumerate(strip_agda_comments(text).splitlines(), 1):
+            if re.match(r"^\s*(?:(?:private|public)\s+)?postulate(?:\s|$)", line):
+                violations.append(f"{rel}:{lineno}: postulate is not allowed")
+    return violations
+
+
 def proof_spec_violations(worktree, changed):
     """Collect Agda definitions in *changed* files that prove nothing against the spec.
 

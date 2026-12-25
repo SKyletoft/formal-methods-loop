@@ -179,5 +179,73 @@ class ProofSpecGateTests(unittest.TestCase):
             )
 
 
+class PostulateTests(unittest.TestCase):
+    def make_worktree(self, files):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        worktree = Path(directory.name)
+        for name, text in files.items():
+            path = worktree / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(text)
+        return worktree
+
+    def test_postulate_is_reported_with_file_and_line(self):
+        worktree = self.make_worktree({
+            "backend/ImplProofs.agda": (
+                "module ImplProofs where\n"
+                "\n"
+                "postulate\n"
+                "  foo : Set\n"
+            ),
+        })
+        violations = agda.postulate_violations(worktree, ["backend/ImplProofs.agda"])
+        self.assertEqual(len(violations), 1)
+        self.assertIn("backend/ImplProofs.agda:3", violations[0])
+        self.assertIn("postulate", violations[0])
+
+    def test_inline_postulate_is_reported(self):
+        worktree = self.make_worktree({
+            "backend/ImplProofs.agda": "module ImplProofs where\npostulate foo : Set\n",
+        })
+        violations = agda.postulate_violations(worktree, ["backend/ImplProofs.agda"])
+        self.assertEqual(len(violations), 1)
+        self.assertIn("backend/ImplProofs.agda:2", violations[0])
+
+    def test_commented_postulate_is_ignored(self):
+        worktree = self.make_worktree({
+            "backend/ImplProofs.agda": (
+                "module ImplProofs where\n"
+                "-- postulate\n"
+                "{- postulate\n"
+                "  foo : Set\n"
+                "-}\n"
+            ),
+        })
+        self.assertEqual(
+            agda.postulate_violations(worktree, ["backend/ImplProofs.agda"]), []
+        )
+
+    def test_spec_postulate_is_allowed(self):
+        worktree = self.make_worktree({
+            "spec/Interface.agda": "module Interface where\npostulate\n  foo : Set\n",
+        })
+        self.assertEqual(
+            agda.postulate_violations(worktree, ["spec/Interface.agda"]), []
+        )
+
+    def test_postulate_prefix_identifier_is_not_flagged(self):
+        worktree = self.make_worktree({
+            "backend/ImplProofs.agda": (
+                "module ImplProofs where\n"
+                "postulateFoo : Set\n"
+                "postulateFoo = Set\n"
+            ),
+        })
+        self.assertEqual(
+            agda.postulate_violations(worktree, ["backend/ImplProofs.agda"]), []
+        )
+
+
 if __name__ == "__main__":
     unittest.main()
