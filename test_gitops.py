@@ -32,8 +32,10 @@ class WorktreeSnapshotTests(unittest.TestCase):
     def test_review_creating_untracked_file_is_detected(self):
         with tempfile.TemporaryDirectory() as directory:
             worktree = Path(directory)
-            completed = SimpleNamespace(returncode=0, stdout="", stderr="")
-            with patch.object(gitops, "git", return_value=completed):
+            clean = SimpleNamespace(returncode=0, stdout="", stderr="")
+            with_new_file = SimpleNamespace(returncode=0, stdout="new.txt\0", stderr="")
+            responses = [clean, clean, clean, with_new_file]
+            with patch.object(gitops, "git", side_effect=responses):
                 before = gitops.snapshot_worktree(worktree)
                 (worktree / "new.txt").write_text("created by review\n")
                 with self.assertRaises(TaskFailure):
