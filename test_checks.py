@@ -81,7 +81,7 @@ class StaticCheckTests(unittest.TestCase):
                     "nix", "develop", "--command", "cargo", "test",
                     "--manifest-path", "backend/Cargo.toml",
                 ],
-                ["agda", "ImplProofs.agda"],
+                ["nix", "develop", "--command", "agda", "ImplProofs.agda"],
             ],
         )
         self.assertEqual(calls[0][1], worktree)

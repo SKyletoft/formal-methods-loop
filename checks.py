@@ -94,7 +94,11 @@ def _agda_violations(worktree):
             continue
         lib_root = _agda_lib_root(worktree, path)
         agda_rel = path.relative_to(lib_root).as_posix()
-        result = run(["agda", agda_rel], cwd=lib_root, check=False)
+        result = run(
+            ["nix", "develop", "--command", "agda", agda_rel],
+            cwd=lib_root,
+            check=False,
+        )
         if result.returncode != 0:
             violations.append(_failed(f"agda typecheck {rel}", result))
     return violations
