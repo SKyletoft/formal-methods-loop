@@ -1,4 +1,6 @@
 import re
+import sys
+import threading
 
 import prompts
 from agda import changed_agda_files, proof_spec_violations
@@ -31,6 +33,45 @@ from tasks import (
     save_todo_safe,
     task_key,
 )
+
+_STOP_REQUESTED = False
+
+
+def reset_stop():
+    global _STOP_REQUESTED
+    _STOP_REQUESTED = False
+
+
+def request_stop():
+    global _STOP_REQUESTED
+    _STOP_REQUESTED = True
+
+
+def stop_requested():
+    return _STOP_REQUESTED
+
+
+def start_stdin_watcher(stream=None):
+    stream = stream or sys.stdin
+    try:
+        if not stream.isatty():
+            return None
+    except (AttributeError, OSError):
+        return None
+
+    def watch():
+        while not stop_requested():
+            try:
+                char = stream.read(1)
+            except (OSError, ValueError):
+                return
+            if char in ("", b""):
+                request_stop()
+                return
+
+    thread = threading.Thread(target=watch, daemon=True)
+    thread.start()
+    return thread
 
 
 def plan_task(task, worktree):
@@ -216,14 +257,20 @@ def run_task(task, base_branch, todo, seen, done):
     return True
 
 
-def run_loop():
+def run_loop(watch_input=False):
     reset_session_stats()
+    reset_stop()
+    if watch_input:
+        start_stdin_watcher()
     base_branch = current_branch()
     todo, done = load_todo()
     save_todo_safe(todo, done)
     seen = {task_key(task) for task in todo} | {task_key(task) for task in done}
     while True:
         if not todo:
+            if stop_requested():
+                log("exit requested; stopping")
+                return
             log("idle: looking for tasks")
             while True:
                 try:
@@ -231,6 +278,12 @@ def run_loop():
                     break
                 except TaskFailure as error:
                     log(f"idle task scan failed, retrying: {error}")
+                    if stop_requested():
+                        log("exit requested; stopping")
+                        return
+            if stop_requested():
+                log("exit requested; stopping")
+                return
             added = enqueue_tasks(found, todo, seen)
             if not added:
                 log("no tasks remaining")
@@ -267,6 +320,12 @@ def run_loop():
             else:
                 todo.append(task)
             save_todo_safe(todo, done)
+            if rejected and stop_requested():
+                log("exit requested; stopping after rejection")
+                return
             continue
         if completed:
             log(f"completed: {task}")
+            if stop_requested():
+                log("exit requested; stopping after completed task")
+                return

@@ -315,6 +315,105 @@ class RunTaskTests(unittest.TestCase):
         self.assertFalse(execute.call_args_list[1].kwargs.get("expect_failing_tests", False))
 
 
+class StopTests(unittest.TestCase):
+    def setUp(self):
+        workflow.reset_stop()
+
+    def tearDown(self):
+        workflow.reset_stop()
+
+    def test_exits_after_completed_task_when_stop_requested(self):
+        todo = deque(["one", "two"])
+        done = []
+        processed = []
+
+        def finalize(task, *args):
+            processed.append(task)
+            done.append(task)
+            workflow.request_stop()
+
+        with (
+            patch.object(workflow, "current_branch", return_value="master"),
+            patch.object(workflow, "load_todo", return_value=(todo, done)),
+            patch.object(tasks, "save_todo"),
+            patch.object(tasks, "commit_todo"),
+            patch.object(workflow, "check_base_branch"),
+            patch.object(workflow, "triage_task", return_value=None),
+            patch.object(workflow, "ensure_worktree", return_value=(Path("/tmp"), "branch")),
+            patch.object(workflow, "plan_task", return_value="plan"),
+            patch.object(workflow, "execute_and_review"),
+            patch.object(workflow, "finalize", side_effect=finalize),
+            patch.object(workflow, "idle_tasks", return_value=[]),
+            redirect_stdout(io.StringIO()),
+        ):
+            workflow.run_loop()
+
+        self.assertEqual(processed, ["one"])
+        self.assertEqual(list(todo), ["two"])
+
+    def test_exits_after_rejection_when_stop_requested(self):
+        todo = deque(["too big"])
+        done = []
+        triage_calls = []
+
+        def triage(task):
+            triage_calls.append(task)
+            if task == tasks.mark_for_split("too big"):
+                return ["part"]
+            return None
+
+        def reject(task, worktree):
+            workflow.request_stop()
+            raise TaskRejected("rejected")
+
+        with (
+            patch.object(workflow, "current_branch", return_value="master"),
+            patch.object(workflow, "load_todo", return_value=(todo, done)),
+            patch.object(tasks, "save_todo"),
+            patch.object(tasks, "commit_todo"),
+            patch.object(workflow, "check_base_branch"),
+            patch.object(workflow, "triage_task", side_effect=triage),
+            patch.object(workflow, "ensure_worktree", return_value=(Path("/tmp"), "branch")),
+            patch.object(workflow, "plan_task", side_effect=reject),
+            patch.object(workflow, "execute_and_review"),
+            patch.object(workflow, "finalize") as finalize,
+            patch.object(workflow, "revert_task_worktree") as revert,
+            patch.object(workflow, "idle_tasks", return_value=[]),
+            redirect_stdout(io.StringIO()),
+        ):
+            workflow.run_loop()
+
+        revert.assert_called_once_with("too big", "master")
+        finalize.assert_not_called()
+        self.assertEqual(triage_calls, ["too big", tasks.mark_for_split("too big")])
+        self.assertEqual(list(todo), ["part"])
+
+    def test_stdin_eof_requests_stop(self):
+        class FakeStdin:
+            def __init__(self, chunks):
+                self.chunks = list(chunks)
+
+            def isatty(self):
+                return True
+
+            def read(self, size=1):
+                if self.chunks:
+                    return self.chunks.pop(0)
+                return ""
+
+        thread = workflow.start_stdin_watcher(FakeStdin(["a", ""]))
+        thread.join(timeout=1)
+        self.assertTrue(workflow.stop_requested())
+
+    def test_non_tty_stdin_is_not_watched(self):
+        class NotTty:
+            def isatty(self):
+                return False
+
+        self.assertIsNone(workflow.start_stdin_watcher(NotTty()))
+        self.assertFalse(workflow.stop_requested())
+
+
 class FailureHandlingTests(unittest.TestCase):
     def test_task_failure_reverts_and_requeues_then_succeeds(self):
         todo = deque(["flaky task"])

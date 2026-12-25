@@ -36,7 +36,7 @@ def main(options=None):
     try:
         with maki.Maki(options.model, options.thinking) as runtime:
             maki.MAKI = runtime
-            workflow.run_loop()
+            workflow.run_loop(watch_input=True)
     except OSError as error:
         fail(f"could not initialize or run the loop: {error}")
 
