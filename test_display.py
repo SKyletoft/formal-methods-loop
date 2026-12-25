@@ -86,17 +86,20 @@ class TaskOutputTests(unittest.TestCase):
         self.assertIn(display.TASK_COLORS[1] + "[loop] task output: task two", output)
         self.assertIn(display.ANSI_RESET, output)
 
-    def test_session_status_is_buffered_inside_task(self):
+    def test_session_status_is_not_buffered_inside_task(self):
         with (
             redirect_stdout(io.StringIO()) as captured,
             patch.object(display, "session_status", return_value="status"),
             patch.object(display, "color_enabled", return_value=False),
         ):
             with display.task_output("task one", 0):
+                display.log("hello")
                 display.log_session_status()
-                self.assertEqual(captured.getvalue(), "")
+                self.assertEqual(captured.getvalue(), "[loop] session: status")
             output = captured.getvalue()
-        self.assertIn("[loop] session: status\n", output)
+        self.assertIn("[loop] task output: task one\n", output)
+        self.assertIn("[loop] hello\n", output)
+        self.assertEqual(output.count("[loop] session: status"), 1)
 
 
 if __name__ == "__main__":

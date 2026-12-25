@@ -2,13 +2,20 @@ import asyncio
 import re
 import sys
 import threading
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
 
 import prompts
 from agda import changed_agda_files, proof_spec_violations
 from checks import static_check_violations
 from config import DEFAULT_JOBS, MAX_ATTEMPTS, ROOT
-from display import log, record_pass, record_reject, reset_session_stats, task_output
+from display import (
+    log,
+    log_session_status,
+    record_pass,
+    record_reject,
+    reset_session_stats,
+    task_output,
+)
 from errors import SpecFix, TaskFailure, TaskRejected
 from gitops import (
     cargo_manifest,
@@ -37,6 +44,7 @@ from tasks import (
 )
 
 _STOP_REQUESTED = False
+STATUS_INTERVAL = 1.0
 
 
 @asynccontextmanager
@@ -352,6 +360,19 @@ async def _run_job(task, base_branch, todo, seen, done, state_lock, color_index)
         return "completed" if completed else "split"
 
 
+async def _status_ticker():
+    while True:
+        log_session_status()
+        await asyncio.sleep(STATUS_INTERVAL)
+
+
+def _stdout_is_tty():
+    try:
+        return sys.stdout.isatty()
+    except (AttributeError, OSError, ValueError):
+        return False
+
+
 async def run_loop_async(watch_input=False, max_parallel=DEFAULT_JOBS):
     if max_parallel < 1:
         raise ValueError("max_parallel must be at least 1")
@@ -374,63 +395,70 @@ async def run_loop_async(watch_input=False, max_parallel=DEFAULT_JOBS):
             stopping = True
             log(message)
 
-    while True:
-        if stop_requested():
-            mark_stopping()
-        while not stopping:
-            async with state_lock:
-                if not todo or len(running) >= max_parallel:
-                    break
-                task = todo.popleft()
-                log(f"task: {task}")
-                await asyncio.to_thread(check_base_branch, base_branch)
-            color = color_index
-            color_index += 1
-            worker = asyncio.create_task(
-                _run_job(task, base_branch, todo, seen, done, state_lock, color)
-            )
-            running[worker] = task
-        if not running:
-            if stopping:
-                return
+    ticker = asyncio.create_task(_status_ticker()) if _stdout_is_tty() else None
+    try:
+        while True:
             if stop_requested():
                 mark_stopping()
-                return
-            log("idle: looking for tasks")
-            while True:
-                try:
-                    found = await idle_tasks()
-                    break
-                except TaskFailure as error:
-                    log(f"idle task scan failed, retrying: {error}")
-                    if stop_requested():
-                        mark_stopping()
-                        return
-            if stop_requested():
-                mark_stopping()
-                return
-            async with state_lock:
-                added = enqueue_tasks(found, todo, seen)
-                if added:
-                    await asyncio.to_thread(save_todo_safe, todo, done)
-            if not added:
-                log("no tasks remaining")
-                return
-            for task in added:
-                log(f"queued: {task}")
-            continue
-        done_workers, _ = await asyncio.wait(
-            tuple(running), return_when=asyncio.FIRST_COMPLETED
-        )
-        for worker in done_workers:
-            task = running.pop(worker)
-            outcome = worker.result()
-            if outcome == "completed":
-                log(f"completed: {task}")
+            while not stopping:
+                async with state_lock:
+                    if not todo or len(running) >= max_parallel:
+                        break
+                    task = todo.popleft()
+                    log(f"task: {task}")
+                    await asyncio.to_thread(check_base_branch, base_branch)
+                color = color_index
+                color_index += 1
+                worker = asyncio.create_task(
+                    _run_job(task, base_branch, todo, seen, done, state_lock, color)
+                )
+                running[worker] = task
+            if not running:
+                if stopping:
+                    return
                 if stop_requested():
-                    mark_stopping("exit requested; stopping after completed task")
-            elif outcome == "rejected" and stop_requested():
-                mark_stopping("exit requested; stopping after rejection")
+                    mark_stopping()
+                    return
+                log("idle: looking for tasks")
+                while True:
+                    try:
+                        found = await idle_tasks()
+                        break
+                    except TaskFailure as error:
+                        log(f"idle task scan failed, retrying: {error}")
+                        if stop_requested():
+                            mark_stopping()
+                            return
+                if stop_requested():
+                    mark_stopping()
+                    return
+                async with state_lock:
+                    added = enqueue_tasks(found, todo, seen)
+                    if added:
+                        await asyncio.to_thread(save_todo_safe, todo, done)
+                if not added:
+                    log("no tasks remaining")
+                    return
+                for task in added:
+                    log(f"queued: {task}")
+                continue
+            done_workers, _ = await asyncio.wait(
+                tuple(running), return_when=asyncio.FIRST_COMPLETED
+            )
+            for worker in done_workers:
+                task = running.pop(worker)
+                outcome = worker.result()
+                if outcome == "completed":
+                    log(f"completed: {task}")
+                    if stop_requested():
+                        mark_stopping("exit requested; stopping after completed task")
+                elif outcome == "rejected" and stop_requested():
+                    mark_stopping("exit requested; stopping after rejection")
+    finally:
+        if ticker is not None:
+            ticker.cancel()
+            with suppress(asyncio.CancelledError):
+                await ticker
 
 
 def run_loop(watch_input=False, max_parallel=DEFAULT_JOBS):

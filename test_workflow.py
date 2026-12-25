@@ -706,6 +706,35 @@ class ParallelTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(peak, 2)
         self.assertEqual(sorted(done), ["one", "three", "two"])
 
+    async def test_prints_session_status_periodically_in_terminal(self):
+        class TtyStringIO(io.StringIO):
+            def isatty(self):
+                return True
+
+        todo = deque(["one"])
+        done = []
+
+        async def fake_run_task(task, *args):
+            await asyncio.sleep(0.05)
+            done.append(task)
+            return True
+
+        with (
+            patch.object(workflow, "current_branch", return_value="master"),
+            patch.object(workflow, "load_todo", return_value=(todo, done)),
+            patch.object(tasks, "save_todo"),
+            patch.object(tasks, "commit_todo"),
+            patch.object(workflow, "check_base_branch"),
+            patch.object(workflow, "run_task", side_effect=fake_run_task),
+            patch.object(workflow, "idle_tasks", return_value=[]),
+            patch.object(workflow, "STATUS_INTERVAL", 0.01),
+            patch.object(workflow, "log_session_status") as status,
+            redirect_stdout(TtyStringIO()),
+        ):
+            await workflow.run_loop_async(max_parallel=1)
+        self.assertGreaterEqual(status.call_count, 2)
+        self.assertEqual(done, ["one"])
+
 
 if __name__ == "__main__":
     unittest.main()

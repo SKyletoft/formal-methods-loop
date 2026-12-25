@@ -5,6 +5,7 @@ import os
 import re
 import shutil
 import sys
+import threading
 import time
 from contextlib import contextmanager
 
@@ -19,6 +20,7 @@ TASK_COLORS = (
     "\x1b[31m",
 )
 _TASK_OUTPUT = contextvars.ContextVar("task_output", default=None)
+_OUTPUT_LOCK = threading.RLock()
 SESSION_STARTED = time.monotonic()
 SESSION_PASSES = 0
 SESSION_REJECTS = 0
@@ -41,12 +43,17 @@ def color_enabled():
     return sys.stdout.isatty() and not os.environ.get("NO_COLOR")
 
 
-def clear_status():
+def _clear_status_locked():
     global STATUS_WIDTH
     if STATUS_WIDTH:
         sys.stdout.write("\r" + " " * max(STATUS_WIDTH, 120) + "\r")
         sys.stdout.flush()
         STATUS_WIDTH = 0
+
+
+def clear_status():
+    with _OUTPUT_LOCK:
+        _clear_status_locked()
 
 
 def emit(text):
@@ -56,9 +63,10 @@ def emit(text):
     if output is not None:
         output.write(text)
         return
-    clear_status()
-    sys.stdout.write(text)
-    sys.stdout.flush()
+    with _OUTPUT_LOCK:
+        _clear_status_locked()
+        sys.stdout.write(text)
+        sys.stdout.flush()
 
 
 class TaskOutput:
@@ -78,7 +86,6 @@ class TaskOutput:
         if not body.endswith("\n"):
             body += "\n"
         block = f"[loop] task output: {self.label}\n" + body
-        clear_status()
         if color_enabled():
             block = "".join(
                 f"{self.color}{line[:-1]}{ANSI_RESET}\n"
@@ -86,8 +93,10 @@ class TaskOutput:
                 else f"{self.color}{line}{ANSI_RESET}"
                 for line in block.splitlines(keepends=True)
             )
-        sys.stdout.write(block)
-        sys.stdout.flush()
+        with _OUTPUT_LOCK:
+            _clear_status_locked()
+            sys.stdout.write(block)
+            sys.stdout.flush()
 
 
 @contextmanager
@@ -137,14 +146,11 @@ def session_status():
 def log_session_status():
     global STATUS_WIDTH
     line = f"[loop] session: {session_status()}"
-    output = _TASK_OUTPUT.get()
-    if output is not None:
-        output.write(line + "\n")
-        return
-    clear_status()
-    sys.stdout.write(line)
-    sys.stdout.flush()
-    STATUS_WIDTH = len(line)
+    with _OUTPUT_LOCK:
+        _clear_status_locked()
+        sys.stdout.write(line)
+        sys.stdout.flush()
+        STATUS_WIDTH = len(line)
 
 
 atexit.register(clear_status)
