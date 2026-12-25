@@ -19,6 +19,18 @@ PROFILES = {
     "exec": {"index", "read", "write", "edit", "multiedit", "edit_lines", "bash", "grep", "glob", "list"},
     "check": {"index", "read", "bash", "grep", "glob", "list"},
 }
+CLAUDE_PROFILES = {
+    "plan": ["Read", "Grep", "Glob"],
+    "exec": ["Read", "Write", "Edit", "Bash", "Grep", "Glob"],
+    "check": ["Read", "Bash", "Grep", "Glob"],
+}
+
+
+def claude_model_spec(model):
+    prefix = "claude/"
+    if isinstance(model, str) and model.startswith(prefix):
+        return model[len(prefix):]
+    return None
 
 
 def maki_state_dir():
@@ -62,20 +74,12 @@ class Maki:
             model_file = source / "model"
             if model_file.is_file():
                 self.model = model_file.read_text(encoding="utf-8").strip() or None
+        claude_spec = claude_model_spec(self.model)
+        explicit_thinking = self.thinking is not None
+        source_thinking = source / "thinking"
+        if not explicit_thinking and source_thinking.is_file():
+            self.thinking = source_thinking.read_text(encoding="utf-8").strip() or None
         self._tmp = tempfile.TemporaryDirectory(prefix="fmloop-maki-")
-        state_root = Path(self._tmp.name) / "state"
-        state_dir = state_root / "maki"
-        auth_dir = state_dir / "auth"
-        auth_dir.mkdir(parents=True, mode=0o700)
-        shutil.copyfile(auth, auth_dir / "openrouter.json")
-        os.chmod(auth_dir / "openrouter.json", 0o600)
-        if self.thinking is not None:
-            (state_dir / "thinking").write_text(self.thinking, encoding="utf-8")
-        else:
-            source_thinking = source / "thinking"
-            if source_thinking.is_file():
-                self.thinking = source_thinking.read_text(encoding="utf-8").strip() or None
-                shutil.copyfile(source_thinking, state_dir / "thinking")
         hooks = Path(self._tmp.name) / "hooks"
         hooks.mkdir()
         hook = hooks / "prepare-commit-msg"
@@ -90,13 +94,28 @@ class Maki:
         )
         hook.chmod(0o755)
         self.env = os.environ.copy()
-        self.env["XDG_STATE_HOME"] = str(state_root)
-        self.env.pop("OPENROUTER_API_KEY", None)
         config_count = int(self.env.get("GIT_CONFIG_COUNT", "0"))
         self.env[f"GIT_CONFIG_KEY_{config_count}"] = "core.hooksPath"
         self.env[f"GIT_CONFIG_VALUE_{config_count}"] = str(hooks)
         self.env["GIT_CONFIG_COUNT"] = str(config_count + 1)
-        log(f"maki: model={self.model or 'default'}, thinking={self.thinking or 'default'}")
+        if claude_spec is not None:
+            self.env["NIXPKGS_ALLOW_UNFREE"] = "1"
+            backend = "claude"
+        else:
+            state_root = Path(self._tmp.name) / "state"
+            state_dir = state_root / "maki"
+            auth_dir = state_dir / "auth"
+            auth_dir.mkdir(parents=True, mode=0o700)
+            shutil.copyfile(auth, auth_dir / "openrouter.json")
+            os.chmod(auth_dir / "openrouter.json", 0o600)
+            if explicit_thinking:
+                (state_dir / "thinking").write_text(self.thinking, encoding="utf-8")
+            elif source_thinking.is_file():
+                shutil.copyfile(source_thinking, state_dir / "thinking")
+            self.env["XDG_STATE_HOME"] = str(state_root)
+            self.env.pop("OPENROUTER_API_KEY", None)
+            backend = "maki"
+        log(f"{backend}: model={self.model or 'default'}, thinking={self.thinking or 'default'}")
         return self
 
     def __exit__(self, *args):
@@ -111,6 +130,8 @@ MAKI = None
 def call_maki(prompt, profile, cwd=ROOT):
     if MAKI is None:
         fail("maki runtime is not initialized")
+    if claude_model_spec(MAKI.model) is not None:
+        return call_claude(prompt, profile, cwd)
     allowed = PROFILES[profile]
     cmd = [
         "maki", "--print", "--trust", "--no-plugins", "--exit-on-done",
@@ -124,6 +145,41 @@ def call_maki(prompt, profile, cwd=ROOT):
     log(command_line(cmd[:-1] + ["--", f"<{profile} prompt>"]))
     log_prompt(profile, prompt)
     result = run(cmd, cwd=cwd, env=MAKI.env, log_cmd=False)
+    return result.stdout.strip()
+
+
+def call_claude(prompt, profile, cwd=ROOT):
+    if MAKI is None:
+        fail("maki runtime is not initialized")
+    spec = claude_model_spec(MAKI.model)
+    tools = CLAUDE_PROFILES[profile]
+    cmd = [
+        "nix", "shell", "--impure", "nixpkgs#claude-code", "-c",
+        "claude", "-p", "--output-format", "text", "--no-session-persistence",
+    ]
+    if spec:
+        cmd.extend(["--model", spec])
+    cmd.extend(["--tools", ",".join(tools)])
+    cmd.append("--allowedTools")
+    cmd.extend(tools)
+    cmd.extend(["--disallowedTools", "mcp__*"])
+    env = dict(MAKI.env)
+    thinking = MAKI.thinking
+    if thinking in {"low", "medium", "high", "xhigh", "max"}:
+        cmd.extend(["--effort", thinking])
+    elif thinking == "minimal":
+        cmd.extend(["--effort", "low"])
+    elif thinking == "off":
+        env["MAX_THINKING_TOKENS"] = "0"
+    elif isinstance(thinking, str) and thinking.isdigit() and int(thinking) > 0:
+        env["MAX_THINKING_TOKENS"] = thinking
+    cmd.extend(["--", prompt])
+    log(command_line(cmd[:-1] + ["--", f"<{profile} prompt>"]))
+    log_prompt(profile, prompt)
+    try:
+        result = run(cmd, cwd=cwd, env=env, log_cmd=False)
+    except FileNotFoundError as error:
+        raise TaskFailure(f"could not run claude via nix shell: {error}")
     return result.stdout.strip()
 
 

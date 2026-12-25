@@ -19,7 +19,7 @@ def parse_args(argv=None):
     parser = argparse.ArgumentParser(description="Run the formal-methods task loop with maki.")
     parser.add_argument(
         "--model",
-        help="model spec passed to maki as provider/model-id (defaults to maki's last model)",
+        help="model spec passed to maki as provider/model-id, or claude/* to use Claude Code (claude -p) via nix (defaults to maki's last model)",
     )
     parser.add_argument(
         "--thinking",

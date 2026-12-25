@@ -1,11 +1,47 @@
+import io
 import json
 import os
 import tempfile
 import unittest
+from contextlib import redirect_stdout
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 import maki
+from errors import TaskFailure
+
+
+def make_state(directory, api_key="from-maki", model=None, thinking=None):
+    source = Path(directory) / "maki"
+    (source / "auth").mkdir(parents=True, exist_ok=True)
+    (source / "auth" / "openrouter.json").write_text(json.dumps({"api_key": api_key}))
+    if model is not None:
+        (source / "model").write_text(model)
+    if thinking is not None:
+        (source / "thinking").write_text(thinking)
+    return source
+
+
+def call_runtime(model="claude/opus", thinking=None, profile="exec", stdout="  result  \n"):
+    with tempfile.TemporaryDirectory() as directory:
+        make_state(directory, model=model)
+        with patch.dict(
+            os.environ,
+            {
+                "XDG_STATE_HOME": directory,
+                "OPENROUTER_API_KEY": "from-env",
+                "MAX_THINKING_TOKENS": "parent",
+            },
+        ):
+            with maki.Maki(thinking=thinking) as runtime:
+                completed = SimpleNamespace(stdout=stdout)
+                with patch.object(maki, "MAKI", runtime), \
+                     patch.object(maki, "run", return_value=completed) as run, \
+                     patch.object(maki, "log_prompt"), \
+                     redirect_stdout(io.StringIO()):
+                    output = maki.call_maki("do the task", profile)
+                return output, run.call_args, runtime
 
 
 class MakiStateTests(unittest.TestCase):
@@ -44,6 +80,156 @@ class MakiStateTests(unittest.TestCase):
                     state_path = Path(runtime.env["XDG_STATE_HOME"])
             self.assertFalse(state_path.exists())
             self.assertFalse(hooks.exists())
+
+    def test_claude_model_uses_claude_env_and_reads_openrouter_key(self):
+        with tempfile.TemporaryDirectory() as directory:
+            make_state(directory, model="claude/opus\n", thinking="max\n")
+            with patch.dict(
+                os.environ,
+                {
+                    "XDG_STATE_HOME": directory,
+                    "OPENROUTER_API_KEY": "from-env",
+                    "ANTHROPIC_API_KEY": "from-anthropic",
+                },
+            ):
+                with maki.Maki() as runtime:
+                    temp = Path(runtime._tmp.name)
+                    self.assertEqual(runtime.model, "claude/opus")
+                    self.assertEqual(runtime.thinking, "max")
+                    self.assertEqual(runtime.api_key, "from-maki")
+                    self.assertEqual(runtime.env["XDG_STATE_HOME"], directory)
+                    self.assertEqual(runtime.env["OPENROUTER_API_KEY"], "from-env")
+                    self.assertEqual(runtime.env["ANTHROPIC_API_KEY"], "from-anthropic")
+                    self.assertEqual(runtime.env["NIXPKGS_ALLOW_UNFREE"], "1")
+                    self.assertFalse((temp / "state").exists())
+                    self.assertEqual(runtime.env["GIT_CONFIG_KEY_0"], "core.hooksPath")
+                    hooks = Path(runtime.env["GIT_CONFIG_VALUE_0"])
+                    self.assertEqual(hooks, temp / "hooks")
+                    hook = hooks / "prepare-commit-msg"
+                    self.assertTrue(hook.is_file())
+                    self.assertTrue(os.access(hook, os.X_OK))
+                    self.assertIn(
+                        "Co-authored-by: maki@opus <maki@opus>",
+                        hook.read_text(),
+                    )
+            self.assertFalse(temp.exists())
+
+    def test_claude_model_flag_overrides_saved_model(self):
+        with tempfile.TemporaryDirectory() as directory:
+            make_state(directory, model="openrouter/saved-model")
+            with patch.dict(os.environ, {"XDG_STATE_HOME": directory}):
+                with maki.Maki(model="claude/sonnet") as runtime:
+                    self.assertEqual(runtime.model, "claude/sonnet")
+                    hook = Path(runtime.env["GIT_CONFIG_VALUE_0"]) / "prepare-commit-msg"
+                    self.assertIn(
+                        "Co-authored-by: maki@sonnet <maki@sonnet>",
+                        hook.read_text(),
+                    )
+
+
+class ClaudeModelSpecTests(unittest.TestCase):
+    def test_detects_only_claude_prefix(self):
+        self.assertEqual(maki.claude_model_spec("claude/opus"), "opus")
+        self.assertEqual(maki.claude_model_spec("claude/sonnet"), "sonnet")
+        self.assertIsNone(maki.claude_model_spec("openrouter/saved-model"))
+        self.assertIsNone(maki.claude_model_spec(None))
+
+
+class ClaudeCallTests(unittest.TestCase):
+    def test_call_maki_builds_claude_command(self):
+        output, call, runtime = call_runtime(thinking="high", profile="check")
+        self.assertEqual(output, "result")
+        cmd = call.args[0]
+        self.assertEqual(
+            cmd,
+            [
+                "nix", "shell", "--impure", "nixpkgs#claude-code", "-c",
+                "claude", "-p", "--output-format", "text", "--no-session-persistence",
+                "--model", "opus",
+                "--tools", "Read,Bash,Grep,Glob",
+                "--allowedTools", "Read", "Bash", "Grep", "Glob",
+                "--disallowedTools", "mcp__*",
+                "--effort", "high",
+                "--", "do the task",
+            ],
+        )
+        self.assertEqual(call.kwargs["cwd"], maki.ROOT)
+        self.assertIs(call.kwargs["log_cmd"], False)
+        env = call.kwargs["env"]
+        self.assertIsNot(env, runtime.env)
+        self.assertEqual(env["NIXPKGS_ALLOW_UNFREE"], "1")
+
+    def test_profile_tool_mappings(self):
+        expected = {
+            "plan": ["Read", "Grep", "Glob"],
+            "exec": ["Read", "Write", "Edit", "Bash", "Grep", "Glob"],
+            "check": ["Read", "Bash", "Grep", "Glob"],
+        }
+        self.assertEqual(maki.CLAUDE_PROFILES, expected)
+        for profile, tools in expected.items():
+            with self.subTest(profile=profile):
+                _, call, _ = call_runtime(profile=profile)
+                cmd = call.args[0]
+                tools_index = cmd.index("--tools")
+                self.assertEqual(cmd[tools_index + 1], ",".join(tools))
+                allowed_index = cmd.index("--allowedTools")
+                self.assertEqual(cmd[allowed_index + 1:allowed_index + 1 + len(tools)], tools)
+                self.assertEqual(cmd[allowed_index + 1 + len(tools)], "--disallowedTools")
+
+    def test_thinking_mapping(self):
+        cases = [
+            ("low", ["--effort", "low"], None),
+            ("medium", ["--effort", "medium"], None),
+            ("high", ["--effort", "high"], None),
+            ("xhigh", ["--effort", "xhigh"], None),
+            ("max", ["--effort", "max"], None),
+            ("minimal", ["--effort", "low"], None),
+            ("adaptive", [], None),
+            ("off", [], "0"),
+            ("4096", [], "4096"),
+        ]
+        for thinking, effort, tokens in cases:
+            with self.subTest(thinking=thinking):
+                _, call, runtime = call_runtime(thinking=thinking)
+                cmd = call.args[0]
+                tail = cmd[cmd.index("--disallowedTools") + 2:cmd.index("--")]
+                self.assertEqual(tail, effort)
+                env = call.kwargs["env"]
+                self.assertIsNot(env, runtime.env)
+                expected_tokens = tokens if tokens is not None else "parent"
+                self.assertEqual(env["MAX_THINKING_TOKENS"], expected_tokens)
+                self.assertEqual(runtime.env["MAX_THINKING_TOKENS"], "parent")
+
+    def test_maki_model_still_uses_maki_command(self):
+        output, call, runtime = call_runtime(model="openrouter/saved-model", thinking="high")
+        self.assertEqual(output, "result")
+        cmd = call.args[0]
+        self.assertEqual(cmd[0], "maki")
+        self.assertNotIn("nix", cmd)
+        self.assertIn("--print", cmd)
+        self.assertEqual(cmd[cmd.index("--model") + 1], "openrouter/saved-model")
+        allowed = cmd[cmd.index("--allowed-tools") + 1].split(",")
+        self.assertEqual(set(allowed), maki.PROFILES["exec"])
+        disallowed = cmd[cmd.index("--disallowed-tools") + 1].split(",")
+        self.assertEqual(set(disallowed), set(maki.ALL_TOOLS) - maki.PROFILES["exec"])
+        self.assertEqual(cmd[-2:], ["--", "do the task"])
+        self.assertNotIn("OPENROUTER_API_KEY", runtime.env)
+        self.assertTrue(
+            Path(runtime.env["XDG_STATE_HOME"]).parent.name.startswith("fmloop-maki-")
+        )
+
+    def test_claude_launch_failure_is_task_failure(self):
+        with tempfile.TemporaryDirectory() as directory:
+            make_state(directory, model="claude/opus")
+            with patch.dict(os.environ, {"XDG_STATE_HOME": directory}):
+                with maki.Maki() as runtime:
+                    with patch.object(maki, "MAKI", runtime), \
+                         patch.object(maki, "run", side_effect=FileNotFoundError("nix")), \
+                         patch.object(maki, "log_prompt"), \
+                         redirect_stdout(io.StringIO()):
+                        with self.assertRaises(TaskFailure) as caught:
+                            maki.call_maki("do the task", "exec")
+                        self.assertIn("claude", str(caught.exception))
 
 
 if __name__ == "__main__":
