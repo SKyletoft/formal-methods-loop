@@ -1,12 +1,14 @@
+import asyncio
 import re
 import sys
 import threading
+from contextlib import asynccontextmanager
 
 import prompts
 from agda import changed_agda_files, proof_spec_violations
 from checks import static_check_violations
-from config import MAX_ATTEMPTS, ROOT
-from display import log, record_pass, record_reject, reset_session_stats
+from config import DEFAULT_JOBS, MAX_ATTEMPTS, ROOT
+from display import log, record_pass, record_reject, reset_session_stats, task_output
 from errors import SpecFix, TaskFailure, TaskRejected
 from gitops import (
     cargo_manifest,
@@ -35,6 +37,15 @@ from tasks import (
 )
 
 _STOP_REQUESTED = False
+
+
+@asynccontextmanager
+async def _locked(lock):
+    if lock is None:
+        yield
+    else:
+        async with lock:
+            yield
 
 
 def reset_stop():
@@ -74,7 +85,7 @@ def start_stdin_watcher(stream=None):
     return thread
 
 
-def ask_decision(prompt, ask, cwd, accept, reject):
+async def ask_decision(prompt, ask, cwd, accept, reject):
     previous = ""
     for attempt in range(1, MAX_ATTEMPTS + 1):
         question = prompt
@@ -82,7 +93,7 @@ def ask_decision(prompt, ask, cwd, accept, reject):
             question += prompts.DECISION_REVISE.format(
                 previous=previous, accept=accept, reject=reject
             )
-        answer = ask(question, cwd).strip()
+        answer = (await ask(question, cwd)).strip()
         if re.fullmatch(rf"{re.escape(accept)}[.!]?", answer, re.IGNORECASE):
             return accept
         if re.fullmatch(rf"{re.escape(reject)}[.!]?", answer, re.IGNORECASE):
@@ -92,14 +103,14 @@ def ask_decision(prompt, ask, cwd, accept, reject):
     return None
 
 
-def plan_task(task, worktree):
+async def plan_task(task, worktree):
     previous = ""
     for attempt in range(1, MAX_ATTEMPTS + 1):
         prompt = prompts.PLAN.format(task=task)
         if previous:
             prompt += prompts.PLAN_REVISE.format(previous=previous)
-        candidate = maki_plan(prompt, cwd=worktree)
-        ok = ask_decision(
+        candidate = await maki_plan(prompt, cwd=worktree)
+        ok = await ask_decision(
             prompts.PLAN_ACCEPT_STATE.format(plan=candidate, task=task),
             maki_plan,
             worktree,
@@ -115,7 +126,7 @@ def plan_task(task, worktree):
     raise TaskRejected(f"no plan accepted for task: {task}")
 
 
-def triage_task(task):
+async def triage_task(task):
     split_required = needs_split(task)
     previous = ""
     for attempt in range(1, MAX_ATTEMPTS + 1):
@@ -128,7 +139,7 @@ def triage_task(task):
                 prompt += prompts.TRIAGE_SPLIT_REVISE.format(previous=previous)
             else:
                 prompt += prompts.TRIAGE_REVISE.format(previous=previous)
-        answer = maki_plan(prompt).strip()
+        answer = (await maki_plan(prompt)).strip()
         if not split_required and re.fullmatch(r"yes[.!]?", answer, re.IGNORECASE):
             return None
         children = parse_task_lines(answer)
@@ -139,7 +150,7 @@ def triage_task(task):
     return []
 
 
-def execute_and_review(
+async def execute_and_review(
     task,
     plan,
     worktree,
@@ -153,11 +164,14 @@ def execute_and_review(
     feedback = ""
     for attempt in range(1, MAX_ATTEMPTS + 1):
         log(f"{label}: attempt {attempt}/{MAX_ATTEMPTS}")
-        output = maki_execute(execute_prompt + feedback, worktree)
+        output = await maki_execute(execute_prompt + feedback, worktree)
         if output.upper().startswith("SPEC_FIX"):
             raise SpecFix(output)
         if check_proofs:
-            violations = proof_spec_violations(worktree, changed_agda_files(worktree))
+            changed = await asyncio.to_thread(changed_agda_files, worktree)
+            violations = await asyncio.to_thread(
+                proof_spec_violations, worktree, changed
+            )
             if violations:
                 record_reject()
                 feedback = prompts.PROOF_CHECK_FAILED.format(
@@ -165,7 +179,9 @@ def execute_and_review(
                 )
                 log(f"{label}: rejected by proof check")
                 continue
-        violations = static_check_violations(worktree, expect_failing_tests)
+        violations = await asyncio.to_thread(
+            static_check_violations, worktree, expect_failing_tests
+        )
         if violations:
             record_reject()
             feedback = prompts.STATIC_CHECK_FAILED.format(
@@ -173,9 +189,9 @@ def execute_and_review(
             )
             log(f"{label}: rejected by static checks")
             continue
-        before = snapshot_worktree(worktree)
-        review = maki_check(review_prompt + feedback, worktree)
-        verdict = ask_decision(
+        before = await asyncio.to_thread(snapshot_worktree, worktree)
+        review = await maki_check(review_prompt + feedback, worktree)
+        verdict = await ask_decision(
             prompts.REVIEW_STATE.format(
                 task=task, plan=plan, review=review, accept_question=accept_question
             ),
@@ -184,7 +200,7 @@ def execute_and_review(
             "accept",
             "reject",
         )
-        ensure_worktree_unchanged(worktree, before, label)
+        await asyncio.to_thread(ensure_worktree_unchanged, worktree, before, label)
         if verdict == "accept":
             record_pass()
             return
@@ -194,9 +210,9 @@ def execute_and_review(
     raise TaskRejected(f"{label} not accepted for task: {task}")
 
 
-def idle_tasks():
-    benchmark = maki_check(prompts.IDLE_BENCHMARK)
-    spec = maki_plan(
+async def idle_tasks():
+    benchmark = await maki_check(prompts.IDLE_BENCHMARK)
+    spec = await maki_plan(
         prompts.IDLE_SPEC.format(
             root_spec_twitter=ROOT / "spec" / "Twitter.agda",
             root_spec_interface=ROOT / "spec" / "Interface.agda",
@@ -205,15 +221,17 @@ def idle_tasks():
     return parse_task_lines(benchmark) + parse_task_lines(spec)
 
 
-def finalize(task, worktree, branch, base_branch, todo, done):
-    check_base_branch(base_branch)
-    changed = spec_changes(worktree, base_branch)
+async def finalize(task, worktree, branch, base_branch, todo, done, lock=None):
+    async with _locked(lock):
+        await asyncio.to_thread(check_base_branch, base_branch)
+    changed = await asyncio.to_thread(spec_changes, worktree, base_branch)
     if changed:
         raise TaskFailure("spec files must not be modified: " + ", ".join(changed))
     manifest = cargo_manifest(worktree)
     if manifest is None:
         raise TaskFailure(f"no Cargo.toml found in {worktree}")
-    result = run(
+    result = await asyncio.to_thread(
+        run,
         [
             "nix", "develop", "--command", "cargo", "fmt",
             "--manifest-path", str(manifest.relative_to(worktree)),
@@ -224,40 +242,58 @@ def finalize(task, worktree, branch, base_branch, todo, done):
     if result.returncode != 0:
         raise TaskFailure(f"cargo fmt failed:\n{result.stderr or result.stdout}")
     trailer = co_author_trailer()
-    commit_if_staged((), ["-A"], f"task: {task}", trailer, cwd=worktree)
-    ensure_commit_trailers(worktree, base_branch, trailer)
-    check_base_branch(base_branch)
-    merged = git("merge", "--ff-only", branch, cwd=ROOT, check=False)
-    if merged.returncode != 0:
-        raise TaskFailure(
-            f"could not fast-forward {base_branch} to {branch}:\n"
-            f"{merged.stderr or merged.stdout}"
+    await asyncio.to_thread(
+        commit_if_staged, (), ["-A"], f"task: {task}", trailer, cwd=worktree
+    )
+    async with _locked(lock):
+        based = await asyncio.to_thread(
+            git, "merge-base", "--is-ancestor", base_branch, "HEAD",
+            cwd=worktree, check=False,
         )
-    done.append(task)
-    save_todo_safe(todo, done)
-    removed = git("worktree", "remove", "--force", str(worktree), check=False)
-    if removed.returncode != 0:
-        log(f"could not remove worktree {worktree}:\n{removed.stderr or removed.stdout}")
-    deleted = git("branch", "-d", branch, check=False)
-    if deleted.returncode != 0:
-        log(f"could not delete branch {branch}:\n{deleted.stderr or deleted.stdout}")
+        if based.returncode != 0:
+            await asyncio.to_thread(git, "rebase", base_branch, cwd=worktree)
+        await asyncio.to_thread(
+            ensure_commit_trailers, worktree, base_branch, trailer
+        )
+        await asyncio.to_thread(check_base_branch, base_branch)
+        merged = await asyncio.to_thread(
+            git, "merge", "--ff-only", branch, cwd=ROOT, check=False
+        )
+        if merged.returncode != 0:
+            raise TaskFailure(
+                f"could not fast-forward {base_branch} to {branch}:\n"
+                f"{merged.stderr or merged.stdout}"
+            )
+        done.append(task)
+        await asyncio.to_thread(save_todo_safe, todo, done)
+        removed = await asyncio.to_thread(
+            git, "worktree", "remove", "--force", str(worktree), cwd=ROOT, check=False
+        )
+        if removed.returncode != 0:
+            log(f"could not remove worktree {worktree}:\n{removed.stderr or removed.stdout}")
+        deleted = await asyncio.to_thread(
+            git, "branch", "-d", branch, cwd=ROOT, check=False
+        )
+        if deleted.returncode != 0:
+            log(f"could not delete branch {branch}:\n{deleted.stderr or deleted.stdout}")
 
 
-def run_task(task, base_branch, todo, seen, done):
-    children = triage_task(task)
+async def run_task(task, base_branch, todo, seen, done, lock=None):
+    children = await triage_task(task)
     if children is not None:
-        added = enqueue_tasks(children, todo, seen, front=True)
-        if not added:
-            log(f"triage returned no usable subtasks for: {task}; moving to back of queue")
-            todo.append(task)
-            save_todo_safe(todo, done)
-            return False
-        save_todo_safe(todo, done)
-        log(f"split into {len(added)} subtasks")
+        async with _locked(lock):
+            added = enqueue_tasks(children, todo, seen, front=True)
+            if not added:
+                log(f"triage returned no usable subtasks for: {task}; moving to back of queue")
+                todo.append(task)
+            else:
+                log(f"split into {len(added)} subtasks")
+            await asyncio.to_thread(save_todo_safe, todo, done)
         return False
-    worktree, branch = ensure_worktree(task, base_branch)
-    plan = plan_task(task, worktree)
-    execute_and_review(
+    async with _locked(lock):
+        worktree, branch = await asyncio.to_thread(ensure_worktree, task, base_branch)
+    plan = await plan_task(task, worktree)
+    await execute_and_review(
         task,
         plan,
         worktree,
@@ -268,7 +304,7 @@ def run_task(task, base_branch, todo, seen, done):
         check_proofs=True,
         expect_failing_tests=True,
     )
-    execute_and_review(
+    await execute_and_review(
         task,
         plan,
         worktree,
@@ -277,50 +313,14 @@ def run_task(task, base_branch, todo, seen, done):
         prompts.IMPL_REVIEW.format(task=task, plan=plan),
         prompts.IMPL_ACCEPT,
     )
-    finalize(task, worktree, branch, base_branch, todo, done)
+    await finalize(task, worktree, branch, base_branch, todo, done, lock)
     return True
 
 
-def run_loop(watch_input=False):
-    reset_session_stats()
-    reset_stop()
-    if watch_input:
-        start_stdin_watcher()
-    base_branch = current_branch()
-    todo, done = load_todo()
-    save_todo_safe(todo, done)
-    seen = {task_key(task) for task in todo} | {task_key(task) for task in done}
-    while True:
-        if not todo:
-            if stop_requested():
-                log("exit requested; stopping")
-                return
-            log("idle: looking for tasks")
-            while True:
-                try:
-                    found = idle_tasks()
-                    break
-                except TaskFailure as error:
-                    log(f"idle task scan failed, retrying: {error}")
-                    if stop_requested():
-                        log("exit requested; stopping")
-                        return
-            if stop_requested():
-                log("exit requested; stopping")
-                return
-            added = enqueue_tasks(found, todo, seen)
-            if not added:
-                log("no tasks remaining")
-                return
-            save_todo_safe(todo, done)
-            for task in added:
-                log(f"queued: {task}")
-            continue
-        task = todo.popleft()
-        log(f"task: {task}")
-        check_base_branch(base_branch)
+async def _run_job(task, base_branch, todo, seen, done, state_lock, color_index):
+    with task_output(task, color_index):
         try:
-            completed = run_task(task, base_branch, todo, seen, done)
+            completed = await run_task(task, base_branch, todo, seen, done, state_lock)
         except TaskFailure as error:
             log(f"task failed: {error}")
             rejected = isinstance(error, TaskRejected)
@@ -328,28 +328,110 @@ def run_loop(watch_input=False):
                 log("reverting worktree and splitting task into smaller tasks")
             else:
                 log("reverting worktree and requeueing task")
-            revert_task_worktree(task, base_branch)
+            async with state_lock:
+                await asyncio.to_thread(revert_task_worktree, task, base_branch)
             if rejected:
                 try:
-                    children = triage_task(mark_for_split(task))
+                    children = await triage_task(mark_for_split(task))
                 except TaskFailure as split_error:
                     log(f"could not split task: {split_error}")
                     children = []
-                added = enqueue_tasks(children, todo, seen, front=True)
-                if added:
-                    log(f"split into {len(added)} subtasks")
-                else:
-                    log(f"could not split task; moving to back of queue: {task}")
-                    todo.append(mark_for_split(task))
-            else:
+                async with state_lock:
+                    added = enqueue_tasks(children, todo, seen, front=True)
+                    if added:
+                        log(f"split into {len(added)} subtasks")
+                    else:
+                        log(f"could not split task; moving to back of queue: {task}")
+                        todo.append(mark_for_split(task))
+                    await asyncio.to_thread(save_todo_safe, todo, done)
+                return "rejected"
+            async with state_lock:
                 todo.append(task)
-            save_todo_safe(todo, done)
-            if rejected and stop_requested():
-                log("exit requested; stopping after rejection")
+                await asyncio.to_thread(save_todo_safe, todo, done)
+            return "failed"
+        return "completed" if completed else "split"
+
+
+async def run_loop_async(watch_input=False, max_parallel=DEFAULT_JOBS):
+    if max_parallel < 1:
+        raise ValueError("max_parallel must be at least 1")
+    reset_session_stats()
+    reset_stop()
+    if watch_input:
+        start_stdin_watcher()
+    state_lock = asyncio.Lock()
+    base_branch = await asyncio.to_thread(current_branch)
+    todo, done = load_todo()
+    await asyncio.to_thread(save_todo_safe, todo, done)
+    seen = {task_key(task) for task in todo} | {task_key(task) for task in done}
+    running = {}
+    stopping = False
+    color_index = 0
+
+    def mark_stopping(message="exit requested; stopping"):
+        nonlocal stopping
+        if not stopping:
+            stopping = True
+            log(message)
+
+    while True:
+        if stop_requested():
+            mark_stopping()
+        while not stopping:
+            async with state_lock:
+                if not todo or len(running) >= max_parallel:
+                    break
+                task = todo.popleft()
+                log(f"task: {task}")
+                await asyncio.to_thread(check_base_branch, base_branch)
+            color = color_index
+            color_index += 1
+            worker = asyncio.create_task(
+                _run_job(task, base_branch, todo, seen, done, state_lock, color)
+            )
+            running[worker] = task
+        if not running:
+            if stopping:
                 return
-            continue
-        if completed:
-            log(f"completed: {task}")
             if stop_requested():
-                log("exit requested; stopping after completed task")
+                mark_stopping()
                 return
+            log("idle: looking for tasks")
+            while True:
+                try:
+                    found = await idle_tasks()
+                    break
+                except TaskFailure as error:
+                    log(f"idle task scan failed, retrying: {error}")
+                    if stop_requested():
+                        mark_stopping()
+                        return
+            if stop_requested():
+                mark_stopping()
+                return
+            async with state_lock:
+                added = enqueue_tasks(found, todo, seen)
+                if added:
+                    await asyncio.to_thread(save_todo_safe, todo, done)
+            if not added:
+                log("no tasks remaining")
+                return
+            for task in added:
+                log(f"queued: {task}")
+            continue
+        done_workers, _ = await asyncio.wait(
+            tuple(running), return_when=asyncio.FIRST_COMPLETED
+        )
+        for worker in done_workers:
+            task = running.pop(worker)
+            outcome = worker.result()
+            if outcome == "completed":
+                log(f"completed: {task}")
+                if stop_requested():
+                    mark_stopping("exit requested; stopping after completed task")
+            elif outcome == "rejected" and stop_requested():
+                mark_stopping("exit requested; stopping after rejection")
+
+
+def run_loop(watch_input=False, max_parallel=DEFAULT_JOBS):
+    asyncio.run(run_loop_async(watch_input, max_parallel))

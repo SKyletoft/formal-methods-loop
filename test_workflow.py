@@ -1,3 +1,4 @@
+import asyncio
 import io
 import tempfile
 import unittest
@@ -15,29 +16,29 @@ import workflow
 from errors import SpecFix, TaskFailure, TaskRejected
 
 
-class TriageTests(unittest.TestCase):
-    def test_retries_unusable_triage_response(self):
+class TriageTests(unittest.IsolatedAsyncioTestCase):
+    async def test_retries_unusable_triage_response(self):
         with patch.object(
             workflow, "maki_plan", side_effect=["I cannot decide", "- [ ] first\n- [ ] second"]
         ) as maki_plan:
             with redirect_stdout(io.StringIO()):
-                self.assertEqual(workflow.triage_task("task"), ["first", "second"])
+                self.assertEqual(await workflow.triage_task("task"), ["first", "second"])
         self.assertEqual(maki_plan.call_count, 2)
         self.assertIn("I cannot decide", maki_plan.call_args_list[1].args[0])
 
-    def test_empty_triage_after_retries_returns_empty(self):
+    async def test_empty_triage_after_retries_returns_empty(self):
         with patch.object(workflow, "maki_plan", return_value="not a task list") as maki_plan:
             with redirect_stdout(io.StringIO()):
-                self.assertEqual(workflow.triage_task("task"), [])
+                self.assertEqual(await workflow.triage_task("task"), [])
         self.assertEqual(maki_plan.call_count, workflow.MAX_ATTEMPTS)
 
-    def test_flagged_task_skips_size_question_and_requires_split(self):
+    async def test_flagged_task_skips_size_question_and_requires_split(self):
         task = tasks.mark_for_split("huge task")
         with patch.object(
             workflow, "maki_plan", side_effect=["yes", "- [ ] first\n- [ ] second"]
         ) as maki_plan:
             with redirect_stdout(io.StringIO()):
-                self.assertEqual(workflow.triage_task(task), ["first", "second"])
+                self.assertEqual(await workflow.triage_task(task), ["first", "second"])
         self.assertEqual(maki_plan.call_count, 2)
         first = maki_plan.call_args_list[0].args[0]
         second = maki_plan.call_args_list[1].args[0]
@@ -48,10 +49,12 @@ class TriageTests(unittest.TestCase):
         self.assertIn("Reply only with '- [ ] <title>' lines.", second)
         self.assertNotIn("'yes'", second)
 
-    def test_flagged_task_never_accepts_yes(self):
+    async def test_flagged_task_never_accepts_yes(self):
         with patch.object(workflow, "maki_plan", return_value="yes") as maki_plan:
             with redirect_stdout(io.StringIO()):
-                self.assertEqual(workflow.triage_task(tasks.mark_for_split("task")), [])
+                self.assertEqual(
+                    await workflow.triage_task(tasks.mark_for_split("task")), []
+                )
         self.assertEqual(maki_plan.call_count, workflow.MAX_ATTEMPTS)
 
 
@@ -86,14 +89,14 @@ class LoopTests(unittest.TestCase):
             patch.object(workflow, "idle_tasks", return_value=[]),
             redirect_stdout(io.StringIO()),
         ):
-            workflow.run_loop()
+            workflow.run_loop(max_parallel=1)
 
         self.assertEqual(processed, ["good task", "bad task"])
         self.assertEqual(triage_calls, ["bad task", "good task", "bad task"])
 
 
-class FinalizeTests(unittest.TestCase):
-    def test_runs_cargo_fmt_with_nested_manifest(self):
+class FinalizeTests(unittest.IsolatedAsyncioTestCase):
+    async def test_runs_cargo_fmt_with_nested_manifest(self):
         with tempfile.TemporaryDirectory() as directory:
             worktree = Path(directory)
             (worktree / "backend").mkdir()
@@ -114,7 +117,9 @@ class FinalizeTests(unittest.TestCase):
                 patch.object(tasks, "save_todo"),
                 patch.object(tasks, "commit_todo"),
             ):
-                workflow.finalize("task", worktree, "task/branch", "master", deque(), [])
+                await workflow.finalize(
+                    "task", worktree, "task/branch", "master", deque(), []
+                )
 
         self.assertEqual(len(calls), 1)
         cmd = calls[0]
@@ -122,8 +127,8 @@ class FinalizeTests(unittest.TestCase):
         self.assertEqual(cmd[cmd.index("--manifest-path") + 1], "backend/Cargo.toml")
 
 
-class CommitCoAuthorTests(unittest.TestCase):
-    def test_commit_is_co_attributed_to_maki_and_bare_model_name(self):
+class CommitCoAuthorTests(unittest.IsolatedAsyncioTestCase):
+    async def test_commit_is_co_attributed_to_maki_and_bare_model_name(self):
         with tempfile.TemporaryDirectory() as directory:
             worktree = Path(directory)
             (worktree / "Cargo.toml").write_text("[package]\n")
@@ -153,14 +158,16 @@ class CommitCoAuthorTests(unittest.TestCase):
                     SimpleNamespace(model="llama-cpp/qwen4-35b-a3b-ud-iq4_xs"),
                 ),
             ):
-                workflow.finalize("task", worktree, "task/branch", "master", deque(), [])
+                await workflow.finalize(
+                    "task", worktree, "task/branch", "master", deque(), []
+                )
 
         commit = next(cmd for cmd in commands if cmd[1] == "commit")
         self.assertIn(
             "Co-authored-by: maki@qwen4-35b-a3b-ud-iq4_xs <maki@qwen4-35b-a3b-ud-iq4_xs>", commit
         )
 
-    def test_model_commit_without_trailer_is_tagged_before_merge(self):
+    async def test_model_commit_without_trailer_is_tagged_before_merge(self):
         with tempfile.TemporaryDirectory() as directory:
             worktree = Path(directory)
             (worktree / "Cargo.toml").write_text("[package]\n")
@@ -196,7 +203,9 @@ class CommitCoAuthorTests(unittest.TestCase):
                     SimpleNamespace(model="llama-cpp/qwen4-35b-a3b-ud-iq4_xs"),
                 ),
             ):
-                workflow.finalize("task", worktree, "task/branch", "master", deque(), [])
+                await workflow.finalize(
+                    "task", worktree, "task/branch", "master", deque(), []
+                )
 
         rebase = next(cmd for cmd in commands if cmd[1] == "rebase")
         self.assertIn("git commit --amend --no-edit --trailer", " ".join(rebase))
@@ -206,8 +215,8 @@ class CommitCoAuthorTests(unittest.TestCase):
         )
 
 
-class ExecuteAndReviewTests(unittest.TestCase):
-    def test_proof_gate_failure_is_retried_with_feedback(self):
+class ExecuteAndReviewTests(unittest.IsolatedAsyncioTestCase):
+    async def test_proof_gate_failure_is_retried_with_feedback(self):
         with tempfile.TemporaryDirectory() as directory:
             worktree = Path(directory)
             with (
@@ -231,7 +240,7 @@ class ExecuteAndReviewTests(unittest.TestCase):
                 ) as check,
                 redirect_stdout(io.StringIO()),
             ):
-                workflow.execute_and_review(
+                await workflow.execute_and_review(
                     "task",
                     "plan",
                     worktree,
@@ -246,7 +255,7 @@ class ExecuteAndReviewTests(unittest.TestCase):
         self.assertIn("proves nothing against the spec", execute.call_args_list[1].args[0])
         self.assertEqual(check.call_count, 2)
 
-    def test_static_check_failure_skips_review_and_retries_with_feedback(self):
+    async def test_static_check_failure_skips_review_and_retries_with_feedback(self):
         with tempfile.TemporaryDirectory() as directory:
             worktree = Path(directory)
             with (
@@ -263,7 +272,7 @@ class ExecuteAndReviewTests(unittest.TestCase):
                 ) as check,
                 redirect_stdout(io.StringIO()),
             ):
-                workflow.execute_and_review(
+                await workflow.execute_and_review(
                     "task",
                     "plan",
                     worktree,
@@ -279,7 +288,7 @@ class ExecuteAndReviewTests(unittest.TestCase):
         self.assertEqual(check.call_count, 2)
         self.assertEqual(snapshot.call_count, 1)
 
-    def test_reprompts_reviewer_on_unclear_verdict(self):
+    async def test_reprompts_reviewer_on_unclear_verdict(self):
         with tempfile.TemporaryDirectory() as directory:
             worktree = Path(directory)
             with (
@@ -294,7 +303,7 @@ class ExecuteAndReviewTests(unittest.TestCase):
                 ) as check,
                 redirect_stdout(io.StringIO()),
             ):
-                workflow.execute_and_review(
+                await workflow.execute_and_review(
                     "task",
                     "plan",
                     worktree,
@@ -309,8 +318,8 @@ class ExecuteAndReviewTests(unittest.TestCase):
         self.assertIn("not sure", check.call_args_list[2].args[0])
 
 
-class PlanTaskTests(unittest.TestCase):
-    def test_reprompts_model_on_unclear_acceptance_answer(self):
+class PlanTaskTests(unittest.IsolatedAsyncioTestCase):
+    async def test_reprompts_model_on_unclear_acceptance_answer(self):
         with (
             patch.object(
                 workflow,
@@ -319,13 +328,13 @@ class PlanTaskTests(unittest.TestCase):
             ) as plan,
             redirect_stdout(io.StringIO()),
         ):
-            self.assertEqual(workflow.plan_task("task", Path("/tmp")), "candidate")
+            self.assertEqual(await workflow.plan_task("task", Path("/tmp")), "candidate")
         self.assertEqual(plan.call_count, 3)
         self.assertIn("maybe", plan.call_args_list[2].args[0])
 
 
-class SessionStatsTests(unittest.TestCase):
-    def test_plan_decisions_update_pass_and_reject_counts(self):
+class SessionStatsTests(unittest.IsolatedAsyncioTestCase):
+    async def test_plan_decisions_update_pass_and_reject_counts(self):
         display.reset_session_stats()
         with (
             patch.object(
@@ -335,12 +344,12 @@ class SessionStatsTests(unittest.TestCase):
             ) as plan,
             redirect_stdout(io.StringIO()),
         ):
-            self.assertEqual(workflow.plan_task("task", Path("/tmp")), "plan")
+            self.assertEqual(await workflow.plan_task("task", Path("/tmp")), "plan")
         self.assertEqual(plan.call_count, 4)
         self.assertEqual(display.SESSION_PASSES, 1)
         self.assertEqual(display.SESSION_REJECTS, 1)
 
-    def test_review_decisions_update_pass_and_reject_counts(self):
+    async def test_review_decisions_update_pass_and_reject_counts(self):
         display.reset_session_stats()
         with tempfile.TemporaryDirectory() as directory:
             with (
@@ -351,7 +360,7 @@ class SessionStatsTests(unittest.TestCase):
                 patch.object(workflow, "maki_check", side_effect=["review", "accept"]),
                 redirect_stdout(io.StringIO()),
             ):
-                workflow.execute_and_review(
+                await workflow.execute_and_review(
                     "task", "plan", Path(directory), "implementation",
                     "exec prompt", "review prompt", "accept?",
                 )
@@ -359,8 +368,8 @@ class SessionStatsTests(unittest.TestCase):
         self.assertEqual(display.SESSION_REJECTS, 1)
 
 
-class RunTaskTests(unittest.TestCase):
-    def test_tests_stage_uses_expect_failing_tests(self):
+class RunTaskTests(unittest.IsolatedAsyncioTestCase):
+    async def test_tests_stage_uses_expect_failing_tests(self):
         with (
             patch.object(workflow, "triage_task", return_value=None),
             patch.object(workflow, "ensure_worktree", return_value=(Path("/tmp"), "branch")),
@@ -369,7 +378,7 @@ class RunTaskTests(unittest.TestCase):
             patch.object(workflow, "finalize"),
             redirect_stdout(io.StringIO()),
         ):
-            workflow.run_task("task", "master", deque(), set(), [])
+            await workflow.run_task("task", "master", deque(), set(), [])
 
         self.assertEqual(execute.call_count, 2)
         self.assertTrue(execute.call_args_list[0].kwargs["check_proofs"])
@@ -408,7 +417,7 @@ class StopTests(unittest.TestCase):
             patch.object(workflow, "idle_tasks", return_value=[]),
             redirect_stdout(io.StringIO()),
         ):
-            workflow.run_loop()
+            workflow.run_loop(max_parallel=1)
 
         self.assertEqual(processed, ["one"])
         self.assertEqual(list(todo), ["two"])
@@ -443,7 +452,7 @@ class StopTests(unittest.TestCase):
             patch.object(workflow, "idle_tasks", return_value=[]),
             redirect_stdout(io.StringIO()),
         ):
-            workflow.run_loop()
+            workflow.run_loop(max_parallel=1)
 
         revert.assert_called_once_with("too big", "master")
         finalize.assert_not_called()
@@ -501,7 +510,7 @@ class FailureHandlingTests(unittest.TestCase):
             patch.object(workflow, "idle_tasks", return_value=[]),
             redirect_stdout(io.StringIO()),
         ):
-            workflow.run_loop()
+            workflow.run_loop(max_parallel=1)
 
         revert.assert_called_once_with("flaky task", "master")
         self.assertEqual(processed, ["flaky task"])
@@ -529,7 +538,7 @@ class FailureHandlingTests(unittest.TestCase):
             patch.object(workflow, "idle_tasks", return_value=[]),
             redirect_stdout(io.StringIO()),
         ):
-            workflow.run_loop()
+            workflow.run_loop(max_parallel=1)
 
         revert.assert_called_once_with("impossible task", "master")
         self.assertEqual(processed, ["impossible task"])
@@ -566,7 +575,7 @@ class FailureHandlingTests(unittest.TestCase):
             patch.object(workflow, "idle_tasks", return_value=[]),
             redirect_stdout(io.StringIO()),
         ):
-            workflow.run_loop()
+            workflow.run_loop(max_parallel=1)
 
         revert.assert_called_once_with("too big", "master")
         self.assertEqual(triage_calls[:2], ["too big", tasks.mark_for_split("too big")])
@@ -583,8 +592,70 @@ class FailureHandlingTests(unittest.TestCase):
             ) as idle,
             redirect_stdout(io.StringIO()),
         ):
-            workflow.run_loop()
+            workflow.run_loop(max_parallel=1)
         self.assertEqual(idle.call_count, 2)
+
+
+class ParallelTests(unittest.IsolatedAsyncioTestCase):
+    async def test_runs_up_to_three_tasks_concurrently(self):
+        todo = deque(["one", "two", "three", "four"])
+        done = []
+        active = 0
+        peak = 0
+
+        async def fake_run_task(task, *args):
+            nonlocal active, peak
+            active += 1
+            peak = max(peak, active)
+            await asyncio.sleep(0.01)
+            active -= 1
+            done.append(task)
+            return True
+
+        with (
+            patch.object(workflow, "current_branch", return_value="master"),
+            patch.object(workflow, "load_todo", return_value=(todo, done)),
+            patch.object(tasks, "save_todo"),
+            patch.object(tasks, "commit_todo"),
+            patch.object(workflow, "check_base_branch"),
+            patch.object(workflow, "run_task", side_effect=fake_run_task),
+            patch.object(workflow, "idle_tasks", return_value=[]),
+            redirect_stdout(io.StringIO()),
+        ):
+            await workflow.run_loop_async(max_parallel=3)
+
+        self.assertEqual(peak, 3)
+        self.assertEqual(sorted(done), ["four", "one", "three", "two"])
+
+    async def test_parallel_limit_is_configurable(self):
+        todo = deque(["one", "two", "three"])
+        done = []
+        active = 0
+        peak = 0
+
+        async def fake_run_task(task, *args):
+            nonlocal active, peak
+            active += 1
+            peak = max(peak, active)
+            await asyncio.sleep(0.01)
+            active -= 1
+            done.append(task)
+            return True
+
+        with (
+            patch.object(workflow, "current_branch", return_value="master"),
+            patch.object(workflow, "load_todo", return_value=(todo, done)),
+            patch.object(tasks, "save_todo"),
+            patch.object(tasks, "commit_todo"),
+            patch.object(workflow, "check_base_branch"),
+            patch.object(workflow, "run_task", side_effect=fake_run_task),
+            patch.object(workflow, "idle_tasks", return_value=[]),
+            redirect_stdout(io.StringIO()),
+        ):
+            await workflow.run_loop_async(max_parallel=2)
+
+        self.assertEqual(peak, 2)
+        self.assertEqual(sorted(done), ["one", "three", "two"])
 
 
 if __name__ == "__main__":

@@ -9,7 +9,7 @@ from pathlib import Path
 from config import ROOT
 from display import command_line, fail, log, log_prompt, log_session_status
 from errors import TaskFailure
-from gitops import model_trailer, run
+from gitops import model_trailer, run, run_async
 
 ALL_TOOLS = (
     "index webfetch websearch bash batch grep glob skill question todo_write "
@@ -130,11 +130,7 @@ class Maki:
 MAKI = None
 
 
-def call_maki(prompt, profile, cwd=ROOT):
-    if MAKI is None:
-        fail("maki runtime is not initialized")
-    if claude_model_spec(MAKI.model) is not None:
-        return call_claude(prompt, profile, cwd)
+def _maki_invocation(prompt, profile):
     allowed = PROFILES[profile]
     cmd = [
         "maki", "--print", "--trust", "--no-plugins", "--exit-on-done",
@@ -145,20 +141,10 @@ def call_maki(prompt, profile, cwd=ROOT):
     if MAKI.model:
         cmd.extend(["--model", MAKI.model])
     cmd.extend(["--", prompt])
-    log(command_line(cmd[:-1] + ["--", f"<{profile} prompt>"]))
-    log_prompt(profile, prompt)
-    try:
-        result = run(cmd, cwd=cwd, env=MAKI.env, log_cmd=False)
-    except FileNotFoundError as error:
-        raise TaskFailure(f"could not run maki: {error}")
-    finally:
-        log_session_status()
-    return result.stdout.strip()
+    return cmd
 
 
-def call_claude(prompt, profile, cwd=ROOT):
-    if MAKI is None:
-        fail("maki runtime is not initialized")
+def _claude_invocation(prompt, profile):
     spec = claude_model_spec(MAKI.model)
     tools = CLAUDE_PROFILES[profile]
     cmd = [
@@ -181,24 +167,80 @@ def call_claude(prompt, profile, cwd=ROOT):
     elif isinstance(thinking, str) and thinking.isdigit() and int(thinking) > 0:
         env["MAX_THINKING_TOKENS"] = thinking
     cmd.extend(["--", prompt])
+    return cmd, env
+
+
+def _log_call(cmd, profile, prompt):
     log(command_line(cmd[:-1] + ["--", f"<{profile} prompt>"]))
     log_prompt(profile, prompt)
+
+
+def _prepare_call(prompt, profile):
+    if MAKI is None:
+        fail("maki runtime is not initialized")
+    if claude_model_spec(MAKI.model) is not None:
+        cmd, env = _claude_invocation(prompt, profile)
+        backend = "claude"
+    else:
+        cmd, env = _maki_invocation(prompt, profile), MAKI.env
+        backend = "maki"
+    _log_call(cmd, profile, prompt)
+    return cmd, env, backend
+
+
+def _run_call(cmd, env, backend, cwd):
     try:
         result = run(cmd, cwd=cwd, env=env, log_cmd=False)
     except FileNotFoundError as error:
-        raise TaskFailure(f"could not run claude: {error}")
+        raise TaskFailure(f"could not run {backend}: {error}")
     finally:
         log_session_status()
     return result.stdout.strip()
 
 
-def maki_plan(prompt, cwd=ROOT):
-    return call_maki(prompt, "plan", cwd)
+async def _run_call_async(cmd, env, backend, cwd):
+    try:
+        result = await run_async(cmd, cwd=cwd, env=env, log_cmd=False)
+    except FileNotFoundError as error:
+        raise TaskFailure(f"could not run {backend}: {error}")
+    finally:
+        log_session_status()
+    return result.stdout.strip()
 
 
-def maki_execute(prompt, cwd=ROOT):
-    return call_maki(prompt, "exec", cwd)
+def call_maki(prompt, profile, cwd=ROOT):
+    cmd, env, backend = _prepare_call(prompt, profile)
+    return _run_call(cmd, env, backend, cwd)
 
 
-def maki_check(prompt, cwd=ROOT):
-    return call_maki(prompt, "check", cwd)
+async def call_maki_async(prompt, profile, cwd=ROOT):
+    cmd, env, backend = _prepare_call(prompt, profile)
+    return await _run_call_async(cmd, env, backend, cwd)
+
+
+def call_claude(prompt, profile, cwd=ROOT):
+    if MAKI is None:
+        fail("maki runtime is not initialized")
+    cmd, env = _claude_invocation(prompt, profile)
+    _log_call(cmd, profile, prompt)
+    return _run_call(cmd, env, "claude", cwd)
+
+
+async def call_claude_async(prompt, profile, cwd=ROOT):
+    if MAKI is None:
+        fail("maki runtime is not initialized")
+    cmd, env = _claude_invocation(prompt, profile)
+    _log_call(cmd, profile, prompt)
+    return await _run_call_async(cmd, env, "claude", cwd)
+
+
+async def maki_plan(prompt, cwd=ROOT):
+    return await call_maki_async(prompt, "plan", cwd)
+
+
+async def maki_execute(prompt, cwd=ROOT):
+    return await call_maki_async(prompt, "exec", cwd)
+
+
+async def maki_check(prompt, cwd=ROOT):
+    return await call_maki_async(prompt, "check", cwd)

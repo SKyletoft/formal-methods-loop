@@ -257,5 +257,39 @@ class ClaudeCallTests(unittest.TestCase):
                         self.assertIn("maki", str(caught.exception))
 
 
+class AsyncCallTests(unittest.IsolatedAsyncioTestCase):
+    async def test_call_maki_async_uses_async_runner(self):
+        with tempfile.TemporaryDirectory() as directory:
+            make_state(directory, model="claude/opus")
+            with patch.dict(os.environ, {"XDG_STATE_HOME": directory}):
+                with maki.Maki() as runtime:
+                    completed = SimpleNamespace(stdout="  result  \n")
+                    with (
+                        patch.object(maki, "MAKI", runtime),
+                        patch.object(maki, "run_async", return_value=completed) as run_async,
+                        patch.object(maki, "log_prompt"),
+                        redirect_stdout(io.StringIO()),
+                    ):
+                        output = await maki.call_maki_async("do the task", "exec")
+                    self.assertEqual(output, "result")
+                    cmd = run_async.call_args.args[0]
+                    self.assertEqual(cmd[0], "claude")
+                    self.assertIs(run_async.call_args.kwargs["log_cmd"], False)
+
+    async def test_maki_plan_awaits_async_call(self):
+        with tempfile.TemporaryDirectory() as directory:
+            make_state(directory, model="openrouter/saved-model")
+            with patch.dict(os.environ, {"XDG_STATE_HOME": directory}):
+                with maki.Maki() as runtime:
+                    with (
+                        patch.object(maki, "MAKI", runtime),
+                        patch.object(maki, "call_maki_async") as call,
+                        redirect_stdout(io.StringIO()),
+                    ):
+                        call.return_value = "result"
+                        self.assertEqual(await maki.maki_plan("prompt"), "result")
+                    call.assert_awaited_once_with("prompt", "plan", maki.ROOT)
+
+
 if __name__ == "__main__":
     unittest.main()

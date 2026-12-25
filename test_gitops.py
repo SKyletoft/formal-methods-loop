@@ -7,6 +7,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
+import display
 import gitops
 from errors import TaskFailure
 
@@ -42,6 +43,20 @@ class AsyncCommandTests(unittest.IsolatedAsyncioTestCase):
         with redirect_stdout(io.StringIO()):
             with self.assertRaises(TaskFailure):
                 await gitops.run_async([sys.executable, "-c", "raise SystemExit(1)"])
+
+    async def test_async_output_is_buffered_inside_task_output(self):
+        with (
+            redirect_stdout(io.StringIO()) as captured,
+            patch.object(display, "color_enabled", return_value=False),
+        ):
+            with display.task_output("task one", 0):
+                await gitops.run_async(
+                    [sys.executable, "-c", "print('buffered output')"]
+                )
+                self.assertEqual(captured.getvalue(), "")
+            output = captured.getvalue()
+        self.assertIn("[loop] task output: task one", output)
+        self.assertIn("buffered output", output)
 
 
 class WorktreeSnapshotTests(unittest.TestCase):
