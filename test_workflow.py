@@ -211,8 +211,9 @@ class ExecuteAndReviewTests(unittest.TestCase):
                 patch.object(workflow, "static_check_violations", return_value=[]),
                 patch.object(workflow, "snapshot_worktree", return_value=("", {})),
                 patch.object(workflow, "ensure_worktree_unchanged"),
-                patch.object(workflow, "maki_check", return_value="looks good") as check,
-                patch.object(workflow, "jev", return_value="accept"),
+                patch.object(
+                    workflow, "maki_check", side_effect=["looks good", "accept"]
+                ) as check,
                 redirect_stdout(io.StringIO()),
             ):
                 workflow.execute_and_review(
@@ -228,7 +229,7 @@ class ExecuteAndReviewTests(unittest.TestCase):
 
         self.assertEqual(execute.call_count, 2)
         self.assertIn("proves nothing against the spec", execute.call_args_list[1].args[0])
-        self.assertEqual(check.call_count, 1)
+        self.assertEqual(check.call_count, 2)
 
     def test_static_check_failure_skips_review_and_retries_with_feedback(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -242,8 +243,9 @@ class ExecuteAndReviewTests(unittest.TestCase):
                 ) as static_checks,
                 patch.object(workflow, "snapshot_worktree", return_value=("", {})) as snapshot,
                 patch.object(workflow, "ensure_worktree_unchanged"),
-                patch.object(workflow, "maki_check", return_value="looks good") as check,
-                patch.object(workflow, "jev", return_value="accept") as jev,
+                patch.object(
+                    workflow, "maki_check", side_effect=["looks good", "accept"]
+                ) as check,
                 redirect_stdout(io.StringIO()),
             ):
                 workflow.execute_and_review(
@@ -259,21 +261,67 @@ class ExecuteAndReviewTests(unittest.TestCase):
         self.assertEqual(execute.call_count, 2)
         self.assertIn("cargo clippy failed", execute.call_args_list[1].args[0])
         self.assertFalse(static_checks.call_args_list[0].args[1])
-        self.assertEqual(check.call_count, 1)
-        self.assertEqual(jev.call_count, 1)
+        self.assertEqual(check.call_count, 2)
         self.assertEqual(snapshot.call_count, 1)
+
+    def test_reprompts_reviewer_on_unclear_verdict(self):
+        with tempfile.TemporaryDirectory() as directory:
+            worktree = Path(directory)
+            with (
+                patch.object(workflow, "maki_execute", side_effect=["done"]) as execute,
+                patch.object(workflow, "static_check_violations", return_value=[]),
+                patch.object(workflow, "snapshot_worktree", return_value=("", {})),
+                patch.object(workflow, "ensure_worktree_unchanged"),
+                patch.object(
+                    workflow,
+                    "maki_check",
+                    side_effect=["review text", "not sure", "accept"],
+                ) as check,
+                redirect_stdout(io.StringIO()),
+            ):
+                workflow.execute_and_review(
+                    "task",
+                    "plan",
+                    worktree,
+                    "implementation",
+                    "exec prompt",
+                    "review prompt",
+                    "accept?",
+                )
+
+        self.assertEqual(execute.call_count, 1)
+        self.assertEqual(check.call_count, 3)
+        self.assertIn("not sure", check.call_args_list[2].args[0])
+
+
+class PlanTaskTests(unittest.TestCase):
+    def test_reprompts_model_on_unclear_acceptance_answer(self):
+        with (
+            patch.object(
+                workflow,
+                "maki_plan",
+                side_effect=["candidate", "maybe", "yes"],
+            ) as plan,
+            redirect_stdout(io.StringIO()),
+        ):
+            self.assertEqual(workflow.plan_task("task", Path("/tmp")), "candidate")
+        self.assertEqual(plan.call_count, 3)
+        self.assertIn("maybe", plan.call_args_list[2].args[0])
 
 
 class SessionStatsTests(unittest.TestCase):
     def test_plan_decisions_update_pass_and_reject_counts(self):
         display.reset_session_stats()
         with (
-            patch.object(workflow, "maki_plan", return_value="plan") as plan,
-            patch.object(workflow, "jev", side_effect=["no", "yes"]),
+            patch.object(
+                workflow,
+                "maki_plan",
+                side_effect=["plan", "no", "plan", "yes"],
+            ) as plan,
             redirect_stdout(io.StringIO()),
         ):
             self.assertEqual(workflow.plan_task("task", Path("/tmp")), "plan")
-        self.assertEqual(plan.call_count, 2)
+        self.assertEqual(plan.call_count, 4)
         self.assertEqual(display.SESSION_PASSES, 1)
         self.assertEqual(display.SESSION_REJECTS, 1)
 
@@ -285,8 +333,7 @@ class SessionStatsTests(unittest.TestCase):
                 patch.object(workflow, "static_check_violations", side_effect=[["bad"], []]),
                 patch.object(workflow, "snapshot_worktree", return_value=("", {})),
                 patch.object(workflow, "ensure_worktree_unchanged"),
-                patch.object(workflow, "maki_check", return_value="review"),
-                patch.object(workflow, "jev", return_value="accept"),
+                patch.object(workflow, "maki_check", side_effect=["review", "accept"]),
                 redirect_stdout(io.StringIO()),
             ):
                 workflow.execute_and_review(

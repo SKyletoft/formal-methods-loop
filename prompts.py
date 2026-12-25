@@ -16,7 +16,7 @@ PLAN_REVISE = (
 )
 PLAN_ACCEPT_STATE = (
     "{plan}\n\nDoes this plan answer every question needed to implement "
-    "the following task?\n\n{task}"
+    "the following task?\n\n{task}\n\nReply only with 'yes' or 'no'."
 )
 
 # Triage stage (triage_task).
@@ -50,8 +50,13 @@ STATIC_CHECK_FAILED = (
     "{violations}"
 )
 REVIEW_FEEDBACK = "\nPrevious review feedback:\n{review}"
+DECISION_REVISE = (
+    "\n\nYour previous response was not clear: {previous}\nReply only with "
+    "'{accept}' or '{reject}'."
+)
 REVIEW_STATE = (
-    "Task:\n{task}\n\nPlan:\n{plan}\n\nReview:\n{review}\n\n{accept_question}"
+    "Task:\n{task}\n\nPlan:\n{plan}\n\nReview:\n{review}\n\n{accept_question} "
+    "Reply only with 'accept' or 'reject'."
 )
 
 # Idle task scan (idle_tasks).

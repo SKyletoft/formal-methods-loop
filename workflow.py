@@ -23,7 +23,7 @@ from gitops import (
     snapshot_worktree,
     spec_changes,
 )
-from maki import jev, maki_check, maki_execute, maki_plan
+from maki import maki_check, maki_execute, maki_plan
 from tasks import (
     enqueue_tasks,
     load_todo,
@@ -74,6 +74,24 @@ def start_stdin_watcher(stream=None):
     return thread
 
 
+def ask_decision(prompt, ask, cwd, accept, reject):
+    previous = ""
+    for attempt in range(1, MAX_ATTEMPTS + 1):
+        question = prompt
+        if previous:
+            question += prompts.DECISION_REVISE.format(
+                previous=previous, accept=accept, reject=reject
+            )
+        answer = ask(question, cwd).strip()
+        if re.fullmatch(rf"{re.escape(accept)}[.!]?", answer, re.IGNORECASE):
+            return accept
+        if re.fullmatch(rf"{re.escape(reject)}[.!]?", answer, re.IGNORECASE):
+            return reject
+        previous = answer
+        log(f"decision response unclear ({attempt}/{MAX_ATTEMPTS})")
+    return None
+
+
 def plan_task(task, worktree):
     previous = ""
     for attempt in range(1, MAX_ATTEMPTS + 1):
@@ -81,9 +99,12 @@ def plan_task(task, worktree):
         if previous:
             prompt += prompts.PLAN_REVISE.format(previous=previous)
         candidate = maki_plan(prompt, cwd=worktree)
-        ok = jev(
+        ok = ask_decision(
             prompts.PLAN_ACCEPT_STATE.format(plan=candidate, task=task),
-            ["yes", "no"],
+            maki_plan,
+            worktree,
+            "yes",
+            "no",
         )
         if ok == "yes":
             record_pass()
@@ -154,13 +175,16 @@ def execute_and_review(
             continue
         before = snapshot_worktree(worktree)
         review = maki_check(review_prompt + feedback, worktree)
-        ensure_worktree_unchanged(worktree, before, label)
-        verdict = jev(
+        verdict = ask_decision(
             prompts.REVIEW_STATE.format(
                 task=task, plan=plan, review=review, accept_question=accept_question
             ),
-            ["accept", "reject"],
+            maki_check,
+            worktree,
+            "accept",
+            "reject",
         )
+        ensure_worktree_unchanged(worktree, before, label)
         if verdict == "accept":
             record_pass()
             return

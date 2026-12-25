@@ -3,8 +3,6 @@ import os
 import shlex
 import shutil
 import tempfile
-import urllib.error
-import urllib.request
 import uuid
 from pathlib import Path
 
@@ -62,14 +60,12 @@ class Maki:
     def __init__(self, model=None, thinking=None):
         self.model = model
         self.thinking = thinking
-        self.api_key = None
         self.env = None
         self._tmp = None
 
     def __enter__(self):
         source = maki_state_dir()
         auth = source / "auth" / "openrouter.json"
-        self.api_key = read_maki_api_key(auth)
         if not self.model:
             model_file = source / "model"
             if model_file.is_file():
@@ -101,6 +97,7 @@ class Maki:
         if claude_spec is not None:
             backend = "claude"
         else:
+            read_maki_api_key(auth)
             state_root = Path(self._tmp.name) / "state"
             state_dir = state_root / "maki"
             auth_dir = state_dir / "auth"
@@ -196,42 +193,3 @@ def maki_execute(prompt, cwd=ROOT):
 
 def maki_check(prompt, cwd=ROOT):
     return call_maki(prompt, "check", cwd)
-
-
-def jev(question, alternatives):
-    if MAKI is None:
-        fail("maki runtime is not initialized")
-    key = MAKI.api_key
-    payload = {
-        "model": os.environ.get("JEV_MODEL", "typesafe/jev-1.14"),
-        "state": question,
-        "questions": {
-            "decision": {
-                "type": "choice",
-                "instructions": "Which option best answers the question in the state?",
-                "criteria": {choice: choice for choice in alternatives},
-            }
-        },
-    }
-    request = urllib.request.Request(
-        os.environ.get("JEV_URL", "https://openrouter.ai/api/v1/decisions"),
-        data=json.dumps(payload).encode(),
-        headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"},
-        method="POST",
-    )
-    try:
-        with urllib.request.urlopen(request, timeout=120) as response:
-            data = json.loads(response.read().decode())
-    except urllib.error.HTTPError as error:
-        raise TaskFailure(f"jev request failed ({error.code}): {error.read().decode(errors='replace')}")
-    except Exception as error:
-        raise TaskFailure(f"jev request failed: {error}")
-    answers = data.get("answers") if isinstance(data, dict) else None
-    answer = answers.get("decision") if isinstance(answers, dict) else None
-    if not isinstance(answer, dict):
-        raise TaskFailure(f"jev returned no valid decision: {data}")
-    choice = answer.get("choice")
-    if answer.get("type") != "choice" or choice not in alternatives:
-        raise TaskFailure(f"jev returned no valid decision: {data}")
-    log(f"jev: {choice}")
-    return choice

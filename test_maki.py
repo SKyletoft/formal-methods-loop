@@ -12,10 +12,12 @@ import maki
 from errors import TaskFailure
 
 
-def make_state(directory, api_key="from-maki", model=None, thinking=None):
+def make_state(directory, api_key="from-maki", model=None, thinking=None, auth=True):
     source = Path(directory) / "maki"
-    (source / "auth").mkdir(parents=True, exist_ok=True)
-    (source / "auth" / "openrouter.json").write_text(json.dumps({"api_key": api_key}))
+    source.mkdir(parents=True, exist_ok=True)
+    if auth:
+        (source / "auth").mkdir(parents=True, exist_ok=True)
+        (source / "auth" / "openrouter.json").write_text(json.dumps({"api_key": api_key}))
     if model is not None:
         (source / "model").write_text(model)
     if thinking is not None:
@@ -61,7 +63,6 @@ class MakiStateTests(unittest.TestCase):
                 with maki.Maki(thinking="high") as runtime:
                     state = Path(runtime.env["XDG_STATE_HOME"]) / "maki"
                     self.assertEqual(runtime.model, "openrouter/saved-model")
-                    self.assertEqual(runtime.api_key, "from-maki")
                     self.assertNotIn("OPENROUTER_API_KEY", runtime.env)
                     self.assertEqual((state / "thinking").read_text(), "high")
                     self.assertEqual(
@@ -81,9 +82,9 @@ class MakiStateTests(unittest.TestCase):
             self.assertFalse(state_path.exists())
             self.assertFalse(hooks.exists())
 
-    def test_claude_model_uses_claude_env_and_reads_openrouter_key(self):
+    def test_claude_model_uses_claude_env_without_openrouter_auth(self):
         with tempfile.TemporaryDirectory() as directory:
-            make_state(directory, model="claude/opus\n", thinking="max\n")
+            make_state(directory, model="claude/opus\n", thinking="max\n", auth=False)
             with patch.dict(
                 os.environ,
                 {
@@ -96,7 +97,7 @@ class MakiStateTests(unittest.TestCase):
                     temp = Path(runtime._tmp.name)
                     self.assertEqual(runtime.model, "claude/opus")
                     self.assertEqual(runtime.thinking, "max")
-                    self.assertEqual(runtime.api_key, "from-maki")
+                    self.assertFalse(hasattr(runtime, "api_key"))
                     self.assertEqual(runtime.env["XDG_STATE_HOME"], directory)
                     self.assertEqual(runtime.env["OPENROUTER_API_KEY"], "from-env")
                     self.assertEqual(runtime.env["ANTHROPIC_API_KEY"], "from-anthropic")
