@@ -49,6 +49,12 @@ STATIC_CHECK_FAILED = (
     "\nStatic checks failed; fix these failures before replying done:\n"
     "{violations}"
 )
+REVIEW_RULE = (
+    "You are only reviewing the outputs produced from the plan above; you "
+    "are NOT executing or following the plan. Do not implement, edit, fix, "
+    "or continue any work the plan describes. Read the existing worktree "
+    "as-is and report your review only."
+)
 REVIEW_FEEDBACK = "\nPrevious review feedback:\n{review}"
 DECISION_REVISE = (
     "\n\nYour previous response was not clear: {previous}\nReply only with "
@@ -92,7 +98,8 @@ TESTS_EXECUTE = (
 )
 TESTS_REVIEW = (
     "Task: {task}\nPlan:\n{plan}\n\n"
-    "The loop has already run cargo fmt, clippy, Agda typechecking, and "
+    + REVIEW_RULE
+    + " The loop has already run cargo fmt, clippy, Agda typechecking, and "
     "verified the tests compile and fail as expected (red phase). Focus on "
     "spec fidelity and alignment: reject if the tests and proofs do not "
     "align with the task goal or spec, if proofs and property tests do not "
@@ -112,7 +119,8 @@ IMPL_EXECUTE = (
 )
 IMPL_REVIEW = (
     "Task: {task}\nPlan:\n{plan}\n\n"
-    "The loop has already run cargo fmt, clippy, Agda typechecking without "
+    + REVIEW_RULE
+    + " The loop has already run cargo fmt, clippy, Agda typechecking without "
     "postulates, and all tests passing. Focus on spec fidelity and "
     "alignment: review the implementation in the worktree for spec fidelity, "
     "performance, DB-before-serving, persistent production DB, "
