@@ -1,5 +1,7 @@
+import io
 import string
 import unittest
+from contextlib import redirect_stderr
 
 import loop
 import prompts
@@ -14,6 +16,21 @@ class ArgumentTests(unittest.TestCase):
     def test_accepts_numeric_thinking_budget(self):
         options = loop.parse_args(["--thinking", "8192"])
         self.assertEqual(options.thinking, "8192")
+
+    def test_defaults_to_three_parallel_tasks(self):
+        self.assertEqual(loop.parse_args([]).jobs, 3)
+
+    def test_parses_parallel_job_count(self):
+        self.assertEqual(loop.parse_args(["--jobs", "5"]).jobs, 5)
+        self.assertEqual(loop.parse_args(["-j", "2"]).jobs, 2)
+        self.assertEqual(loop.parse_args(["--parallel", "4"]).jobs, 4)
+
+    def test_rejects_non_positive_job_count(self):
+        for value in ("0", "-1", "many"):
+            with self.subTest(value=value):
+                with redirect_stderr(io.StringIO()):
+                    with self.assertRaises(SystemExit):
+                        loop.parse_args(["--jobs", value])
 
 
 class PromptsSmokeTests(unittest.TestCase):

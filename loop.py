@@ -3,7 +3,7 @@ import argparse
 
 import maki
 import workflow
-from config import THINKING_LEVELS
+from config import DEFAULT_JOBS, THINKING_LEVELS
 from display import fail
 
 
@@ -13,6 +13,16 @@ def thinking_level(value):
     raise argparse.ArgumentTypeError(
         "expected one of " + ", ".join(THINKING_LEVELS) + " or a positive token budget"
     )
+
+
+def positive_int(value):
+    try:
+        number = int(value)
+    except ValueError:
+        raise argparse.ArgumentTypeError("expected a positive integer")
+    if number < 1:
+        raise argparse.ArgumentTypeError("expected a positive integer")
+    return number
 
 
 def parse_args(argv=None):
@@ -30,6 +40,14 @@ def parse_args(argv=None):
         metavar="LEVEL",
         help="thinking level for maki: " + ", ".join(THINKING_LEVELS) + ", or a token budget",
     )
+    parser.add_argument(
+        "-j", "--jobs", "--parallel",
+        dest="jobs",
+        type=positive_int,
+        default=DEFAULT_JOBS,
+        metavar="N",
+        help=f"maximum number of tasks to run in parallel (default: {DEFAULT_JOBS})",
+    )
     return parser.parse_args(argv)
 
 
@@ -39,7 +57,10 @@ def main(options=None):
     try:
         with maki.Maki(options.model, options.thinking) as runtime:
             maki.MAKI = runtime
-            workflow.run_loop(watch_input=True)
+            workflow.run_loop(
+                watch_input=True,
+                max_parallel=getattr(options, "jobs", DEFAULT_JOBS),
+            )
     except OSError as error:
         fail(f"could not initialize or run the loop: {error}")
 
