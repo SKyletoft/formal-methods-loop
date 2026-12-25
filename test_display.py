@@ -52,5 +52,52 @@ class SessionStatsTests(unittest.TestCase):
         self.assertNotIn("[loop] session: status\n", output)
 
 
+class TaskOutputTests(unittest.TestCase):
+    def setUp(self):
+        display.clear_status()
+
+    def tearDown(self):
+        display.clear_status()
+
+    def test_task_output_is_buffered_until_task_finishes(self):
+        with (
+            redirect_stdout(io.StringIO()) as captured,
+            patch.object(display, "color_enabled", return_value=False),
+        ):
+            with display.task_output("task one", 0):
+                display.log("hello")
+                self.assertEqual(captured.getvalue(), "")
+            output = captured.getvalue()
+        self.assertEqual(output.count("[loop] task output:"), 1)
+        self.assertIn("[loop] task output: task one\n", output)
+        self.assertIn("[loop] hello\n", output)
+
+    def test_task_output_uses_distinct_task_colors(self):
+        with (
+            redirect_stdout(io.StringIO()) as captured,
+            patch.object(display, "color_enabled", return_value=True),
+        ):
+            with display.task_output("task one", 0):
+                display.log("hello")
+            with display.task_output("task two", 1):
+                display.log("world")
+            output = captured.getvalue()
+        self.assertIn(display.TASK_COLORS[0] + "[loop] task output: task one", output)
+        self.assertIn(display.TASK_COLORS[1] + "[loop] task output: task two", output)
+        self.assertIn(display.ANSI_RESET, output)
+
+    def test_session_status_is_buffered_inside_task(self):
+        with (
+            redirect_stdout(io.StringIO()) as captured,
+            patch.object(display, "session_status", return_value="status"),
+            patch.object(display, "color_enabled", return_value=False),
+        ):
+            with display.task_output("task one", 0):
+                display.log_session_status()
+                self.assertEqual(captured.getvalue(), "")
+            output = captured.getvalue()
+        self.assertIn("[loop] session: status\n", output)
+
+
 if __name__ == "__main__":
     unittest.main()

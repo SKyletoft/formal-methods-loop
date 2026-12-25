@@ -1,12 +1,24 @@
 import atexit
+import contextvars
 import datetime
 import os
 import re
 import shutil
 import sys
 import time
+from contextlib import contextmanager
 
 ANSI_STYLES = {"bold": "1", "dim": "2", "italic": "3", "bold_underline": "1;4"}
+ANSI_RESET = "\x1b[0m"
+TASK_COLORS = (
+    "\x1b[36m",
+    "\x1b[35m",
+    "\x1b[33m",
+    "\x1b[32m",
+    "\x1b[34m",
+    "\x1b[31m",
+)
+_TASK_OUTPUT = contextvars.ContextVar("task_output", default=None)
 SESSION_STARTED = time.monotonic()
 SESSION_PASSES = 0
 SESSION_REJECTS = 0
@@ -25,6 +37,10 @@ MARKDOWN_ITALIC_RE = re.compile(
 )
 
 
+def color_enabled():
+    return sys.stdout.isatty() and not os.environ.get("NO_COLOR")
+
+
 def clear_status():
     global STATUS_WIDTH
     if STATUS_WIDTH:
@@ -33,9 +49,60 @@ def clear_status():
         STATUS_WIDTH = 0
 
 
-def log(message):
+def emit(text):
+    if not text:
+        return
+    output = _TASK_OUTPUT.get()
+    if output is not None:
+        output.write(text)
+        return
     clear_status()
-    print(f"[loop] {message}", flush=True)
+    sys.stdout.write(text)
+    sys.stdout.flush()
+
+
+class TaskOutput:
+    def __init__(self, label, color):
+        self.label = label
+        self.color = color
+        self._chunks = []
+
+    def write(self, text):
+        self._chunks.append(text)
+
+    def flush(self):
+        if not self._chunks:
+            return
+        body = "".join(self._chunks)
+        self._chunks.clear()
+        if not body.endswith("\n"):
+            body += "\n"
+        block = f"[loop] task output: {self.label}\n" + body
+        clear_status()
+        if color_enabled():
+            block = "".join(
+                f"{self.color}{line[:-1]}{ANSI_RESET}\n"
+                if line.endswith("\n")
+                else f"{self.color}{line}{ANSI_RESET}"
+                for line in block.splitlines(keepends=True)
+            )
+        sys.stdout.write(block)
+        sys.stdout.flush()
+
+
+@contextmanager
+def task_output(label, color_index):
+    output = TaskOutput(label, TASK_COLORS[color_index % len(TASK_COLORS)])
+    token = _TASK_OUTPUT.set(output)
+    try:
+        yield output
+    finally:
+        _TASK_OUTPUT.reset(token)
+        output.flush()
+
+
+def log(message):
+    emit(f"[loop] {message}\n")
 
 
 def reset_session_stats():
@@ -69,8 +136,12 @@ def session_status():
 
 def log_session_status():
     global STATUS_WIDTH
-    clear_status()
     line = f"[loop] session: {session_status()}"
+    output = _TASK_OUTPUT.get()
+    if output is not None:
+        output.write(line + "\n")
+        return
+    clear_status()
     sys.stdout.write(line)
     sys.stdout.flush()
     STATUS_WIDTH = len(line)
@@ -154,9 +225,9 @@ def render_markdown(text, color=False):
 
 
 def log_prompt(profile, prompt):
-    clear_status()
-    print(f"[loop] {profile} prompt:", flush=True)
-    color = sys.stdout.isatty() and not os.environ.get("NO_COLOR")
+    in_task = _TASK_OUTPUT.get() is not None
+    emit(f"[loop] {profile} prompt:\n")
+    color = not in_task and color_enabled()
     for line in render_markdown(prompt, color):
-        print(line, flush=True)
-    print(flush=True)
+        emit(line + "\n")
+    emit("\n")
