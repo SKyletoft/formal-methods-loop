@@ -15,11 +15,11 @@
 					./loop.py ./config.py ./errors.py ./prompts.py ./display.py
 					./maki.py ./gitops.py ./agda.py ./checks.py ./tasks.py ./workflow.py
 				];
-				all = pkgs.lib.fileset.unions [
-					sources
+				testSources = pkgs.lib.fileset.unions [
 					./test_loop.py ./test_display.py ./test_maki.py ./test_gitops.py
 					./test_agda.py ./test_checks.py ./test_tasks.py ./test_workflow.py
 				];
+				all = pkgs.lib.fileset.unions [ sources testSources ];
 				src = pkgs.lib.fileset.toSource { root = ./.; fileset = sources; };
 				testsSrc = pkgs.lib.fileset.toSource { root = ./.; fileset = all; };
 
