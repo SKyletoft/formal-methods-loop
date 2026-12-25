@@ -7,6 +7,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
+import display
 import gitops
 import maki
 import tasks
@@ -261,6 +262,39 @@ class ExecuteAndReviewTests(unittest.TestCase):
         self.assertEqual(check.call_count, 1)
         self.assertEqual(jev.call_count, 1)
         self.assertEqual(snapshot.call_count, 1)
+
+
+class SessionStatsTests(unittest.TestCase):
+    def test_plan_decisions_update_pass_and_reject_counts(self):
+        display.reset_session_stats()
+        with (
+            patch.object(workflow, "maki_plan", return_value="plan") as plan,
+            patch.object(workflow, "jev", side_effect=["no", "yes"]),
+            redirect_stdout(io.StringIO()),
+        ):
+            self.assertEqual(workflow.plan_task("task", Path("/tmp")), "plan")
+        self.assertEqual(plan.call_count, 2)
+        self.assertEqual(display.SESSION_PASSES, 1)
+        self.assertEqual(display.SESSION_REJECTS, 1)
+
+    def test_review_decisions_update_pass_and_reject_counts(self):
+        display.reset_session_stats()
+        with tempfile.TemporaryDirectory() as directory:
+            with (
+                patch.object(workflow, "maki_execute", side_effect=["done", "done"]),
+                patch.object(workflow, "static_check_violations", side_effect=[["bad"], []]),
+                patch.object(workflow, "snapshot_worktree", return_value=("", {})),
+                patch.object(workflow, "ensure_worktree_unchanged"),
+                patch.object(workflow, "maki_check", return_value="review"),
+                patch.object(workflow, "jev", return_value="accept"),
+                redirect_stdout(io.StringIO()),
+            ):
+                workflow.execute_and_review(
+                    "task", "plan", Path(directory), "implementation",
+                    "exec prompt", "review prompt", "accept?",
+                )
+        self.assertEqual(display.SESSION_PASSES, 1)
+        self.assertEqual(display.SESSION_REJECTS, 1)
 
 
 class RunTaskTests(unittest.TestCase):

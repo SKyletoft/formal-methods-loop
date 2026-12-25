@@ -1,4 +1,7 @@
+import io
 import unittest
+from contextlib import redirect_stdout
+from unittest.mock import patch
 
 import display
 
@@ -12,6 +15,41 @@ class DisplaySmokeTests(unittest.TestCase):
             display.render_markdown("# Title\n\nsome `code` here"),
             ["Title", "", "some `code` here"],
         )
+
+
+class SessionStatsTests(unittest.TestCase):
+    def setUp(self):
+        display.clear_status()
+
+    def tearDown(self):
+        display.clear_status()
+
+    def test_records_pass_reject_and_formats_status(self):
+        with patch.object(display, "time") as mock_time:
+            mock_time.monotonic.return_value = 100.0
+            display.reset_session_stats()
+            mock_time.monotonic.return_value = 161.0
+            display.record_pass()
+            display.record_pass()
+            display.record_reject()
+            status = display.session_status()
+        self.assertRegex(status, r"^time=\d{2}:\d{2}:\d{2} ")
+        self.assertIn("elapsed=0:01:01", status)
+        self.assertIn("pass=2", status)
+        self.assertIn("reject=1", status)
+
+    def test_log_session_status_prints_without_newline_and_clears(self):
+        with (
+            redirect_stdout(io.StringIO()) as captured,
+            patch.object(display, "session_status", return_value="status"),
+        ):
+            display.log_session_status()
+            self.assertEqual(captured.getvalue(), "[loop] session: status")
+            display.log("next")
+            output = captured.getvalue()
+        spaces = " " * max(len("[loop] session: status"), 120)
+        self.assertIn(f"\r{spaces}\r[loop] next\n", output)
+        self.assertNotIn("[loop] session: status\n", output)
 
 
 if __name__ == "__main__":

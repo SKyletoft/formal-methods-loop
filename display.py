@@ -1,10 +1,16 @@
+import atexit
 import datetime
 import os
 import re
 import shutil
 import sys
+import time
 
 ANSI_STYLES = {"bold": "1", "dim": "2", "italic": "3", "bold_underline": "1;4"}
+SESSION_STARTED = time.monotonic()
+SESSION_PASSES = 0
+SESSION_REJECTS = 0
+STATUS_WIDTH = 0
 MARKDOWN_FENCE_RE = re.compile(r"^\s{0,3}(```+|~~~+)")
 MARKDOWN_RULE_RE = re.compile(r"^\s{0,3}([-*_])(?:\s*\1){2,}\s*$")
 MARKDOWN_HEADING_RE = re.compile(r"^\s{0,3}(#{1,6})\s+(.+?)\s*#*\s*$")
@@ -19,11 +25,62 @@ MARKDOWN_ITALIC_RE = re.compile(
 )
 
 
+def clear_status():
+    global STATUS_WIDTH
+    if STATUS_WIDTH:
+        sys.stdout.write("\r" + " " * max(STATUS_WIDTH, 120) + "\r")
+        sys.stdout.flush()
+        STATUS_WIDTH = 0
+
+
 def log(message):
+    clear_status()
     print(f"[loop] {message}", flush=True)
 
 
+def reset_session_stats():
+    global SESSION_STARTED, SESSION_PASSES, SESSION_REJECTS
+    clear_status()
+    SESSION_STARTED = time.monotonic()
+    SESSION_PASSES = 0
+    SESSION_REJECTS = 0
+
+
+def record_pass():
+    global SESSION_PASSES
+    SESSION_PASSES += 1
+
+
+def record_reject():
+    global SESSION_REJECTS
+    SESSION_REJECTS += 1
+
+
+def session_status():
+    elapsed = max(0, int(time.monotonic() - SESSION_STARTED))
+    hours, remainder = divmod(elapsed, 3600)
+    minutes, seconds = divmod(remainder, 60)
+    timestamp = datetime.datetime.now().strftime("%H:%M:%S")
+    return (
+        f"time={timestamp} elapsed={hours}:{minutes:02d}:{seconds:02d} "
+        f"pass={SESSION_PASSES} reject={SESSION_REJECTS}"
+    )
+
+
+def log_session_status():
+    global STATUS_WIDTH
+    clear_status()
+    line = f"[loop] session: {session_status()}"
+    sys.stdout.write(line)
+    sys.stdout.flush()
+    STATUS_WIDTH = len(line)
+
+
+atexit.register(clear_status)
+
+
 def fail(message, code=1):
+    clear_status()
     print(f"error: {message}", file=sys.stderr, flush=True)
     sys.exit(code)
 
@@ -95,7 +152,8 @@ def render_markdown(text, color=False):
 
 
 def log_prompt(profile, prompt):
-    log(f"{profile} prompt:")
+    clear_status()
+    print(f"[loop] {profile} prompt:", flush=True)
     color = sys.stdout.isatty() and not os.environ.get("NO_COLOR")
     for line in render_markdown(prompt, color):
         print(line, flush=True)

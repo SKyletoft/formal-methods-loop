@@ -4,7 +4,7 @@ import shlex
 import subprocess
 
 from config import ROOT, TODO, WORKTREES
-from display import command_line, fail, log
+from display import clear_status, command_line, fail, log
 from errors import TaskFailure
 
 
@@ -22,6 +22,7 @@ def run(cmd, cwd=ROOT, check=True, env=None, log_cmd=True):
     )
     for output in (result.stdout, result.stderr):
         if output:
+            clear_status()
             print(output, end="", flush=True)
             if not output.endswith("\n"):
                 print(flush=True)

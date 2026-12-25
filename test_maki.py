@@ -217,6 +217,20 @@ class ClaudeCallTests(unittest.TestCase):
             Path(runtime.env["XDG_STATE_HOME"]).parent.name.startswith("fmloop-maki-")
         )
 
+    def test_prints_session_status_after_call(self):
+        with tempfile.TemporaryDirectory() as directory:
+            make_state(directory, model="claude/opus")
+            with patch.dict(os.environ, {"XDG_STATE_HOME": directory}):
+                with maki.Maki() as runtime:
+                    completed = SimpleNamespace(stdout="done\n")
+                    with patch.object(maki, "MAKI", runtime), \
+                         patch.object(maki, "run", return_value=completed), \
+                         patch.object(maki, "log_prompt"), \
+                         patch.object(maki, "log_session_status") as status, \
+                         redirect_stdout(io.StringIO()):
+                        self.assertEqual(maki.call_maki("do the task", "exec"), "done")
+                    status.assert_called_once_with()
+
     def test_claude_launch_failure_is_task_failure(self):
         with tempfile.TemporaryDirectory() as directory:
             make_state(directory, model="claude/opus")
@@ -229,6 +243,7 @@ class ClaudeCallTests(unittest.TestCase):
                         with self.assertRaises(TaskFailure) as caught:
                             maki.call_maki("do the task", "exec")
                         self.assertIn("claude", str(caught.exception))
+
 
 
 if __name__ == "__main__":

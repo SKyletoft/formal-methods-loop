@@ -9,7 +9,7 @@ import uuid
 from pathlib import Path
 
 from config import ROOT
-from display import command_line, fail, log, log_prompt
+from display import command_line, fail, log, log_prompt, log_session_status
 from errors import TaskFailure
 from gitops import model_trailer, run
 
@@ -143,7 +143,10 @@ def call_maki(prompt, profile, cwd=ROOT):
     cmd.extend(["--", prompt])
     log(command_line(cmd[:-1] + ["--", f"<{profile} prompt>"]))
     log_prompt(profile, prompt)
-    result = run(cmd, cwd=cwd, env=MAKI.env, log_cmd=False)
+    try:
+        result = run(cmd, cwd=cwd, env=MAKI.env, log_cmd=False)
+    finally:
+        log_session_status()
     return result.stdout.strip()
 
 
@@ -178,6 +181,8 @@ def call_claude(prompt, profile, cwd=ROOT):
         result = run(cmd, cwd=cwd, env=env, log_cmd=False)
     except FileNotFoundError as error:
         raise TaskFailure(f"could not run claude: {error}")
+    finally:
+        log_session_status()
     return result.stdout.strip()
 
 
