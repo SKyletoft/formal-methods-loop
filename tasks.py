@@ -12,10 +12,21 @@ from gitops import commit_if_staged, loop_trailer
 TASK_LINE_RE = re.compile(
     r"^\s*(?:[-*]\s*\[[ xX]\]\s+|[-*]\s+(?!\[[ xX]\]\s*$)|\d+[.)]\s+)(.+?)\s*$"
 )
+SPLIT_FLAG = "[needs to be split into smaller tasks]"
 
 
 def task_key(task):
     return " ".join(task.split()).casefold()
+
+
+def needs_split(task):
+    return SPLIT_FLAG in task
+
+
+def mark_for_split(task):
+    if needs_split(task):
+        return task
+    return f"{task} {SPLIT_FLAG}"
 
 
 def task_slug(task):

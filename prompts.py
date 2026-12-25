@@ -29,6 +29,15 @@ TRIAGE_REVISE = (
     "\n\nYour previous response was not usable. Reply only with 'yes' or "
     "'- [ ] <title>' lines.\n\nPrevious response:\n{previous}"
 )
+TRIAGE_SPLIT = (
+    "Task: {task}\nThis task has failed repeatedly and must be split into "
+    "smaller tasks. Reply only with smaller subtasks, one per line, "
+    "formatted as '- [ ] <title>'."
+)
+TRIAGE_SPLIT_REVISE = (
+    "\n\nYour previous response was not usable. Reply only with "
+    "'- [ ] <title>' lines.\n\nPrevious response:\n{previous}"
+)
 
 # Execute/review loop (execute_and_review).
 PROOF_CHECK_FAILED = (

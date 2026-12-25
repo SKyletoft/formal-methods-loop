@@ -5,7 +5,7 @@ from agda import changed_agda_files, proof_spec_violations
 from checks import static_check_violations
 from config import MAX_ATTEMPTS, ROOT
 from display import log
-from errors import SpecFix, TaskFailure
+from errors import SpecFix, TaskFailure, TaskRejected
 from gitops import (
     cargo_manifest,
     check_base_branch,
@@ -22,7 +22,15 @@ from gitops import (
     spec_changes,
 )
 from maki import jev, maki_check, maki_execute, maki_plan
-from tasks import enqueue_tasks, load_todo, parse_task_lines, save_todo_safe, task_key
+from tasks import (
+    enqueue_tasks,
+    load_todo,
+    mark_for_split,
+    needs_split,
+    parse_task_lines,
+    save_todo_safe,
+    task_key,
+)
 
 
 def plan_task(task, worktree):
@@ -40,17 +48,24 @@ def plan_task(task, worktree):
             return candidate
         previous = candidate
         log(f"plan rejected ({attempt}/{MAX_ATTEMPTS})")
-    raise TaskFailure(f"no plan accepted for task: {task}")
+    raise TaskRejected(f"no plan accepted for task: {task}")
 
 
 def triage_task(task):
+    split_required = needs_split(task)
     previous = ""
     for attempt in range(1, MAX_ATTEMPTS + 1):
-        prompt = prompts.TRIAGE.format(task=task)
+        if split_required:
+            prompt = prompts.TRIAGE_SPLIT.format(task=task)
+        else:
+            prompt = prompts.TRIAGE.format(task=task)
         if previous:
-            prompt += prompts.TRIAGE_REVISE.format(previous=previous)
+            if split_required:
+                prompt += prompts.TRIAGE_SPLIT_REVISE.format(previous=previous)
+            else:
+                prompt += prompts.TRIAGE_REVISE.format(previous=previous)
         answer = maki_plan(prompt).strip()
-        if re.fullmatch(r"yes[.!]?", answer, re.IGNORECASE):
+        if not split_required and re.fullmatch(r"yes[.!]?", answer, re.IGNORECASE):
             return None
         children = parse_task_lines(answer)
         if children:
@@ -105,7 +120,7 @@ def execute_and_review(
             return
         feedback = prompts.REVIEW_FEEDBACK.format(review=review)
         log(f"{label}: rejected")
-    raise TaskFailure(f"{label} not accepted for task: {task}")
+    raise TaskRejected(f"{label} not accepted for task: {task}")
 
 
 def idle_tasks():
@@ -224,9 +239,26 @@ def run_loop():
             completed = run_task(task, base_branch, todo, seen, done)
         except TaskFailure as error:
             log(f"task failed: {error}")
-            log("reverting worktree and requeueing task")
+            rejected = isinstance(error, TaskRejected)
+            if rejected:
+                log("reverting worktree and splitting task into smaller tasks")
+            else:
+                log("reverting worktree and requeueing task")
             revert_task_worktree(task, base_branch)
-            todo.append(task)
+            if rejected:
+                try:
+                    children = triage_task(mark_for_split(task))
+                except TaskFailure as split_error:
+                    log(f"could not split task: {split_error}")
+                    children = []
+                added = enqueue_tasks(children, todo, seen, front=True)
+                if added:
+                    log(f"split into {len(added)} subtasks")
+                else:
+                    log(f"could not split task; moving to back of queue: {task}")
+                    todo.append(mark_for_split(task))
+            else:
+                todo.append(task)
             save_todo_safe(todo, done)
             continue
         if completed:

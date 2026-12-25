@@ -11,7 +11,7 @@ import gitops
 import maki
 import tasks
 import workflow
-from errors import SpecFix, TaskFailure
+from errors import SpecFix, TaskFailure, TaskRejected
 
 
 class TriageTests(unittest.TestCase):
@@ -28,6 +28,29 @@ class TriageTests(unittest.TestCase):
         with patch.object(workflow, "maki_plan", return_value="not a task list") as maki_plan:
             with redirect_stdout(io.StringIO()):
                 self.assertEqual(workflow.triage_task("task"), [])
+        self.assertEqual(maki_plan.call_count, workflow.MAX_ATTEMPTS)
+
+    def test_flagged_task_skips_size_question_and_requires_split(self):
+        task = tasks.mark_for_split("huge task")
+        with patch.object(
+            workflow, "maki_plan", side_effect=["yes", "- [ ] first\n- [ ] second"]
+        ) as maki_plan:
+            with redirect_stdout(io.StringIO()):
+                self.assertEqual(workflow.triage_task(task), ["first", "second"])
+        self.assertEqual(maki_plan.call_count, 2)
+        first = maki_plan.call_args_list[0].args[0]
+        second = maki_plan.call_args_list[1].args[0]
+        self.assertNotIn("reasonable in size", first)
+        self.assertNotIn("optional", first)
+        self.assertNotIn("yes", first)
+        self.assertIn("must be split into smaller tasks", first)
+        self.assertIn("Reply only with '- [ ] <title>' lines.", second)
+        self.assertNotIn("'yes'", second)
+
+    def test_flagged_task_never_accepts_yes(self):
+        with patch.object(workflow, "maki_plan", return_value="yes") as maki_plan:
+            with redirect_stdout(io.StringIO()):
+                self.assertEqual(workflow.triage_task(tasks.mark_for_split("task")), [])
         self.assertEqual(maki_plan.call_count, workflow.MAX_ATTEMPTS)
 
 
@@ -315,6 +338,44 @@ class FailureHandlingTests(unittest.TestCase):
 
         revert.assert_called_once_with("impossible task", "master")
         self.assertEqual(processed, ["impossible task"])
+
+    def test_rejected_task_is_split_immediately(self):
+        todo = deque(["too big"])
+        done = []
+        processed = []
+        triage_calls = []
+
+        def triage(task):
+            triage_calls.append(task)
+            if task == tasks.mark_for_split("too big"):
+                return ["part one", "part two"]
+            return None
+
+        def finalize(task, *args):
+            processed.append(task)
+
+        with (
+            patch.object(workflow, "current_branch", return_value="master"),
+            patch.object(workflow, "load_todo", return_value=(todo, done)),
+            patch.object(tasks, "save_todo"),
+            patch.object(tasks, "commit_todo"),
+            patch.object(workflow, "check_base_branch"),
+            patch.object(workflow, "triage_task", side_effect=triage),
+            patch.object(workflow, "ensure_worktree", return_value=(Path("/tmp"), "branch")),
+            patch.object(
+                workflow, "plan_task", side_effect=[TaskRejected("rejected"), "plan", "plan"]
+            ),
+            patch.object(workflow, "execute_and_review"),
+            patch.object(workflow, "finalize", side_effect=finalize),
+            patch.object(workflow, "revert_task_worktree") as revert,
+            patch.object(workflow, "idle_tasks", return_value=[]),
+            redirect_stdout(io.StringIO()),
+        ):
+            workflow.run_loop()
+
+        revert.assert_called_once_with("too big", "master")
+        self.assertEqual(triage_calls[:2], ["too big", tasks.mark_for_split("too big")])
+        self.assertEqual(processed, ["part one", "part two"])
 
     def test_idle_scan_failure_is_retried_not_treated_as_done(self):
         with (
