@@ -1,11 +1,24 @@
+import asyncio
 import hashlib
 import os
 import shlex
 import subprocess
 
 from config import ROOT, TODO, WORKTREES
-from display import clear_status, command_line, fail, log
+from display import command_line, emit, fail, log
 from errors import TaskFailure
+
+
+def _emit_result(result):
+    for output in (result.stdout, result.stderr):
+        if output:
+            emit(output)
+            if not output.endswith("\n"):
+                emit("\n")
+
+
+def _failed(cmd, cwd, result):
+    return TaskFailure(f"{' '.join(cmd)} failed in {cwd}:\n{result.stderr or result.stdout}")
 
 
 def run(cmd, cwd=ROOT, check=True, env=None, log_cmd=True):
@@ -20,14 +33,37 @@ def run(cmd, cwd=ROOT, check=True, env=None, log_cmd=True):
         errors="replace",
         capture_output=True,
     )
-    for output in (result.stdout, result.stderr):
-        if output:
-            clear_status()
-            print(output, end="", flush=True)
-            if not output.endswith("\n"):
-                print(flush=True)
+    _emit_result(result)
     if check and result.returncode != 0:
-        raise TaskFailure(f"{' '.join(cmd)} failed in {cwd}:\n{result.stderr or result.stdout}")
+        raise _failed(cmd, cwd, result)
+    return result
+
+
+async def run_async(cmd, cwd=ROOT, check=True, env=None, log_cmd=True):
+    if log_cmd:
+        log(command_line(cmd))
+    process = await asyncio.create_subprocess_exec(
+        *[str(part) for part in cmd],
+        cwd=cwd,
+        env=env,
+        stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.PIPE,
+    )
+    try:
+        stdout, stderr = await process.communicate()
+    except asyncio.CancelledError:
+        process.kill()
+        await process.wait()
+        raise
+    result = subprocess.CompletedProcess(
+        cmd,
+        process.returncode,
+        stdout.decode("utf-8", errors="replace"),
+        stderr.decode("utf-8", errors="replace"),
+    )
+    _emit_result(result)
+    if check and result.returncode != 0:
+        raise _failed(cmd, cwd, result)
     return result
 
 

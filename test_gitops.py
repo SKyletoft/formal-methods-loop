@@ -28,6 +28,22 @@ class RunFailureTests(unittest.TestCase):
                 gitops.run([sys.executable, "-c", "raise SystemExit(1)"])
 
 
+class AsyncCommandTests(unittest.IsolatedAsyncioTestCase):
+    async def test_run_async_prints_command_and_output(self):
+        with redirect_stdout(io.StringIO()) as captured:
+            result = await gitops.run_async([sys.executable, "-c", "print('async output')"])
+        output = captured.getvalue()
+        self.assertEqual(result.returncode, 0)
+        self.assertIn("$", output)
+        self.assertIn("async output", output)
+        self.assertIn("async output", result.stdout)
+
+    async def test_failing_async_command_raises_task_failure(self):
+        with redirect_stdout(io.StringIO()):
+            with self.assertRaises(TaskFailure):
+                await gitops.run_async([sys.executable, "-c", "raise SystemExit(1)"])
+
+
 class WorktreeSnapshotTests(unittest.TestCase):
     def test_review_creating_untracked_file_is_detected(self):
         with tempfile.TemporaryDirectory() as directory:
