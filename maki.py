@@ -142,6 +142,8 @@ def call_maki(prompt, profile, cwd=ROOT):
     log_prompt(profile, prompt)
     try:
         result = run(cmd, cwd=cwd, env=MAKI.env, log_cmd=False)
+    except FileNotFoundError as error:
+        raise TaskFailure(f"could not run maki: {error}")
     finally:
         log_session_status()
     return result.stdout.strip()

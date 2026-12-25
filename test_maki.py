@@ -243,6 +243,19 @@ class ClaudeCallTests(unittest.TestCase):
                             maki.call_maki("do the task", "exec")
                         self.assertIn("claude", str(caught.exception))
 
+    def test_maki_launch_failure_is_task_failure(self):
+        with tempfile.TemporaryDirectory() as directory:
+            make_state(directory, model="openrouter/saved-model")
+            with patch.dict(os.environ, {"XDG_STATE_HOME": directory}):
+                with maki.Maki() as runtime:
+                    with patch.object(maki, "MAKI", runtime), \
+                         patch.object(maki, "run", side_effect=FileNotFoundError("maki")), \
+                         patch.object(maki, "log_prompt"), \
+                         redirect_stdout(io.StringIO()):
+                        with self.assertRaises(TaskFailure) as caught:
+                            maki.call_maki("do the task", "exec")
+                        self.assertIn("maki", str(caught.exception))
+
 
 if __name__ == "__main__":
     unittest.main()
