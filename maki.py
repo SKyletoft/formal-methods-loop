@@ -99,7 +99,6 @@ class Maki:
         self.env[f"GIT_CONFIG_VALUE_{config_count}"] = str(hooks)
         self.env["GIT_CONFIG_COUNT"] = str(config_count + 1)
         if claude_spec is not None:
-            self.env["NIXPKGS_ALLOW_UNFREE"] = "1"
             backend = "claude"
         else:
             state_root = Path(self._tmp.name) / "state"
@@ -154,7 +153,6 @@ def call_claude(prompt, profile, cwd=ROOT):
     spec = claude_model_spec(MAKI.model)
     tools = CLAUDE_PROFILES[profile]
     cmd = [
-        "nix", "shell", "--impure", "nixpkgs#claude-code", "-c",
         "claude", "-p", "--output-format", "text", "--no-session-persistence",
     ]
     if spec:
@@ -179,7 +177,7 @@ def call_claude(prompt, profile, cwd=ROOT):
     try:
         result = run(cmd, cwd=cwd, env=env, log_cmd=False)
     except FileNotFoundError as error:
-        raise TaskFailure(f"could not run claude via nix shell: {error}")
+        raise TaskFailure(f"could not run claude: {error}")
     return result.stdout.strip()
 
 
