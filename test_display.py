@@ -1,3 +1,4 @@
+import contextvars
 import io
 import unittest
 from contextlib import redirect_stdout
@@ -37,6 +38,7 @@ class SessionStatsTests(unittest.TestCase):
         self.assertIn("elapsed=0:01:01", status)
         self.assertIn("pass=2", status)
         self.assertIn("reject=1", status)
+        self.assertIn("running=0", status)
 
     def test_log_session_status_prints_without_newline_and_clears(self):
         with (
@@ -50,6 +52,47 @@ class SessionStatsTests(unittest.TestCase):
         spaces = " " * max(len("[loop] session: status"), 120)
         self.assertIn(f"\r{spaces}\r[loop] next\n", output)
         self.assertNotIn("[loop] session: status\n", output)
+
+
+class TaskStageTrackingTests(unittest.TestCase):
+    def setUp(self):
+        display.reset_session_stats()
+
+    def tearDown(self):
+        display.reset_session_stats()
+
+    def test_tracks_running_tasks_with_stage_breakdown(self):
+        with display.running_task(), display.task_stage("plan"):
+            status = display.session_status()
+            self.assertIn("running=1", status)
+            self.assertIn("plan=1", status)
+            self.assertNotIn("implementation=", status)
+            with display.task_stage("implementation"):
+                status = display.session_status()
+                self.assertIn("running=1", status)
+                self.assertNotIn("plan=", status)
+                self.assertIn("implementation=1", status)
+            self.assertIn("plan=1", display.session_status())
+        status = display.session_status()
+        self.assertIn("running=0", status)
+        self.assertNotIn("plan=", status)
+        self.assertNotIn("implementation=", status)
+
+    def test_counts_multiple_running_tasks_across_stages(self):
+        other_context = contextvars.copy_context()
+        with display.running_task(), display.task_stage("plan"):
+            def other_task():
+                with display.running_task(), display.task_stage("tests/proofs"):
+                    return display.session_status()
+
+            status = other_context.run(other_task)
+            self.assertIn("running=2", status)
+            self.assertIn("plan=1", status)
+            self.assertIn("tests/proofs=1", status)
+            status = display.session_status()
+            self.assertIn("running=1", status)
+            self.assertIn("plan=1", status)
+            self.assertNotIn("tests/proofs=", status)
 
 
 class TaskOutputTests(unittest.TestCase):

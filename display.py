@@ -20,10 +20,21 @@ TASK_COLORS = (
     "\x1b[31m",
 )
 _TASK_OUTPUT = contextvars.ContextVar("task_output", default=None)
+_CURRENT_STAGE = contextvars.ContextVar("task_stage", default=None)
 _OUTPUT_LOCK = threading.RLock()
 SESSION_STARTED = time.monotonic()
 SESSION_PASSES = 0
 SESSION_REJECTS = 0
+STAGE_ORDER = (
+    "triage",
+    "plan",
+    "tests/proofs",
+    "implementation",
+    "finalize",
+    "recovery",
+)
+STAGE_COUNTS = {stage: 0 for stage in STAGE_ORDER}
+RUNNING_TASKS = 0
 STATUS_WIDTH = 0
 MARKDOWN_FENCE_RE = re.compile(r"^\s{0,3}(```+|~~~+)")
 MARKDOWN_RULE_RE = re.compile(r"^\s{0,3}([-*_])(?:\s*\1){2,}\s*$")
@@ -115,11 +126,40 @@ def log(message):
 
 
 def reset_session_stats():
-    global SESSION_STARTED, SESSION_PASSES, SESSION_REJECTS
+    global SESSION_STARTED, SESSION_PASSES, SESSION_REJECTS, RUNNING_TASKS
     clear_status()
     SESSION_STARTED = time.monotonic()
     SESSION_PASSES = 0
     SESSION_REJECTS = 0
+    RUNNING_TASKS = 0
+    for stage in STAGE_COUNTS:
+        STAGE_COUNTS[stage] = 0
+
+
+@contextmanager
+def running_task():
+    global RUNNING_TASKS
+    RUNNING_TASKS += 1
+    try:
+        yield
+    finally:
+        RUNNING_TASKS -= 1
+
+
+@contextmanager
+def task_stage(stage):
+    previous = _CURRENT_STAGE.get()
+    if previous is not None:
+        STAGE_COUNTS[previous] -= 1
+    STAGE_COUNTS[stage] = STAGE_COUNTS.get(stage, 0) + 1
+    token = _CURRENT_STAGE.set(stage)
+    try:
+        yield
+    finally:
+        STAGE_COUNTS[stage] -= 1
+        if previous is not None:
+            STAGE_COUNTS[previous] += 1
+        _CURRENT_STAGE.reset(token)
 
 
 def record_pass():
@@ -137,10 +177,18 @@ def session_status():
     hours, remainder = divmod(elapsed, 3600)
     minutes, seconds = divmod(remainder, 60)
     timestamp = datetime.datetime.now().strftime("%H:%M:%S")
-    return (
-        f"time={timestamp} elapsed={hours}:{minutes:02d}:{seconds:02d} "
-        f"pass={SESSION_PASSES} reject={SESSION_REJECTS}"
-    )
+    parts = [
+        f"time={timestamp}",
+        f"elapsed={hours}:{minutes:02d}:{seconds:02d}",
+        f"pass={SESSION_PASSES}",
+        f"reject={SESSION_REJECTS}",
+        f"running={RUNNING_TASKS}",
+    ]
+    for stage in STAGE_ORDER:
+        count = STAGE_COUNTS[stage]
+        if count:
+            parts.append(f"{stage}={count}")
+    return " ".join(parts)
 
 
 def log_session_status():

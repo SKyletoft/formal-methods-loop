@@ -443,6 +443,62 @@ class SessionStatsTests(unittest.IsolatedAsyncioTestCase):
 
 
 class RunTaskTests(unittest.IsolatedAsyncioTestCase):
+    async def test_tracks_task_stage_and_running_count(self):
+        seen = {}
+
+        async def triage(task):
+            seen["triage"] = display.session_status()
+            return None
+
+        async def plan(task, worktree):
+            seen["plan"] = display.session_status()
+            return "plan"
+
+        async def execute(*args, **kwargs):
+            seen.setdefault("execute", []).append(display.session_status())
+
+        async def finalize(*args, **kwargs):
+            seen["finalize"] = display.session_status()
+
+        display.reset_session_stats()
+        with (
+            display.running_task(),
+            patch.object(workflow, "triage_task", side_effect=triage),
+            patch.object(workflow, "ensure_worktree", return_value=(Path("/tmp"), "branch")),
+            patch.object(workflow, "plan_task", side_effect=plan),
+            patch.object(workflow, "execute_and_review", side_effect=execute),
+            patch.object(workflow, "finalize", side_effect=finalize),
+            redirect_stdout(io.StringIO()),
+        ):
+            await workflow.run_task("task", "master", deque(), set(), [])
+
+        self.assertIn("running=1", seen["triage"])
+        self.assertIn("triage=1", seen["triage"])
+        self.assertIn("running=1", seen["plan"])
+        self.assertIn("plan=1", seen["plan"])
+        self.assertNotIn("triage=", seen["plan"])
+        self.assertIn("tests/proofs=1", seen["execute"][0])
+        self.assertIn("implementation=1", seen["execute"][1])
+        self.assertIn("finalize=1", seen["finalize"])
+        self.assertIn("running=0", display.session_status())
+
+    async def test_run_job_marks_task_as_running(self):
+        statuses = []
+
+        async def fake_run_task(*args):
+            statuses.append(display.session_status())
+            return True
+
+        display.reset_session_stats()
+        with (
+            patch.object(workflow, "run_task", side_effect=fake_run_task),
+            redirect_stdout(io.StringIO()),
+        ):
+            await workflow._run_job("task", "master", deque(), set(), [], asyncio.Lock(), 0)
+
+        self.assertIn("running=1", statuses[0])
+        self.assertIn("running=0", display.session_status())
+
     async def test_tests_stage_uses_expect_failing_tests(self):
         with (
             patch.object(workflow, "triage_task", return_value=None),

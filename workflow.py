@@ -14,7 +14,9 @@ from display import (
     record_pass,
     record_reject,
     reset_session_stats,
+    running_task,
     task_output,
+    task_stage,
 )
 from errors import SpecFix, TaskFailure, TaskRejected
 from gitops import (
@@ -293,47 +295,52 @@ async def finalize(task, worktree, branch, base_branch, todo, done, lock=None):
 
 
 async def run_task(task, base_branch, todo, seen, done, lock=None):
-    children = await triage_task(task)
-    if children is not None:
+    with task_stage("triage"):
+        children = await triage_task(task)
+        if children is not None:
+            async with _locked(lock):
+                added = enqueue_tasks(children, todo, seen, front=True)
+                if not added:
+                    log(f"triage returned no usable subtasks for: {task}; moving to back of queue")
+                    todo.append(task)
+                else:
+                    log(f"split into {len(added)} subtasks")
+                await asyncio.to_thread(save_todo_safe, todo, done)
+            return False
+    with task_stage("plan"):
         async with _locked(lock):
-            added = enqueue_tasks(children, todo, seen, front=True)
-            if not added:
-                log(f"triage returned no usable subtasks for: {task}; moving to back of queue")
-                todo.append(task)
-            else:
-                log(f"split into {len(added)} subtasks")
-            await asyncio.to_thread(save_todo_safe, todo, done)
-        return False
-    async with _locked(lock):
-        worktree, branch = await asyncio.to_thread(ensure_worktree, task, base_branch)
-    plan = await plan_task(task, worktree)
-    await execute_and_review(
-        task,
-        plan,
-        worktree,
-        "tests/proofs",
-        prompts.TESTS_EXECUTE.format(task=task, plan=plan, spec=prompts.SPEC_RULE),
-        prompts.TESTS_REVIEW.format(task=task, plan=plan, spec=prompts.SPEC_RULE),
-        prompts.TESTS_ACCEPT,
-        check_proofs=True,
-        expect_failing_tests=True,
-    )
-    await execute_and_review(
-        task,
-        plan,
-        worktree,
-        "implementation",
-        prompts.IMPL_EXECUTE.format(task=task, plan=plan, spec=prompts.SPEC_RULE),
-        prompts.IMPL_REVIEW.format(task=task, plan=plan),
-        prompts.IMPL_ACCEPT,
-        first_attempt_thinking="low",
-    )
-    await finalize(task, worktree, branch, base_branch, todo, done, lock)
+            worktree, branch = await asyncio.to_thread(ensure_worktree, task, base_branch)
+        plan = await plan_task(task, worktree)
+    with task_stage("tests/proofs"):
+        await execute_and_review(
+            task,
+            plan,
+            worktree,
+            "tests/proofs",
+            prompts.TESTS_EXECUTE.format(task=task, plan=plan, spec=prompts.SPEC_RULE),
+            prompts.TESTS_REVIEW.format(task=task, plan=plan, spec=prompts.SPEC_RULE),
+            prompts.TESTS_ACCEPT,
+            check_proofs=True,
+            expect_failing_tests=True,
+        )
+    with task_stage("implementation"):
+        await execute_and_review(
+            task,
+            plan,
+            worktree,
+            "implementation",
+            prompts.IMPL_EXECUTE.format(task=task, plan=plan, spec=prompts.SPEC_RULE),
+            prompts.IMPL_REVIEW.format(task=task, plan=plan),
+            prompts.IMPL_ACCEPT,
+            first_attempt_thinking="low",
+        )
+    with task_stage("finalize"):
+        await finalize(task, worktree, branch, base_branch, todo, done, lock)
     return True
 
 
 async def _run_job(task, base_branch, todo, seen, done, state_lock, color_index):
-    with task_output(task, color_index):
+    with task_output(task, color_index), running_task():
         try:
             completed = await run_task(task, base_branch, todo, seen, done, state_lock)
         except TaskFailure as error:
@@ -343,27 +350,28 @@ async def _run_job(task, base_branch, todo, seen, done, state_lock, color_index)
                 log("reverting worktree and splitting task into smaller tasks")
             else:
                 log("reverting worktree and requeueing task")
-            async with state_lock:
-                await asyncio.to_thread(revert_task_worktree, task, base_branch)
-            if rejected:
-                try:
-                    children = await triage_task(mark_for_split(task))
-                except TaskFailure as split_error:
-                    log(f"could not split task: {split_error}")
-                    children = []
+            with task_stage("recovery"):
                 async with state_lock:
-                    added = enqueue_tasks(children, todo, seen, front=True)
-                    if added:
-                        log(f"split into {len(added)} subtasks")
-                    else:
-                        log(f"could not split task; moving to back of queue: {task}")
-                        todo.append(mark_for_split(task))
+                    await asyncio.to_thread(revert_task_worktree, task, base_branch)
+                if rejected:
+                    try:
+                        children = await triage_task(mark_for_split(task))
+                    except TaskFailure as split_error:
+                        log(f"could not split task: {split_error}")
+                        children = []
+                    async with state_lock:
+                        added = enqueue_tasks(children, todo, seen, front=True)
+                        if added:
+                            log(f"split into {len(added)} subtasks")
+                        else:
+                            log(f"could not split task; moving to back of queue: {task}")
+                            todo.append(mark_for_split(task))
+                        await asyncio.to_thread(save_todo_safe, todo, done)
+                    return "rejected"
+                async with state_lock:
+                    todo.append(task)
                     await asyncio.to_thread(save_todo_safe, todo, done)
-                return "rejected"
-            async with state_lock:
-                todo.append(task)
-                await asyncio.to_thread(save_todo_safe, todo, done)
-            return "failed"
+                return "failed"
         return "completed" if completed else "split"
 
 
