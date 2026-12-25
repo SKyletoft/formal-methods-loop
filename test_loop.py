@@ -47,6 +47,16 @@ class PromptsSmokeTests(unittest.TestCase):
             for field in fields:
                 self.assertIn(f"<{field}>", formatted)
 
+    def test_split_prompts_require_independent_context_free_subtasks(self):
+        templates = (
+            prompts.TRIAGE,
+            prompts.TRIAGE_REVISE,
+            prompts.TRIAGE_SPLIT,
+            prompts.TRIAGE_SPLIT_REVISE,
+        )
+        for template in templates:
+            self.assertIn("independent and context-free", template)
+
 
 if __name__ == "__main__":
     unittest.main()
