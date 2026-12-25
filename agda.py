@@ -113,6 +113,7 @@ def proof_spec_violations(worktree, changed):
     """
     if not changed:
         return []
+    changed = set(changed)
     spec_names = set()
     for path in sorted(worktree.glob("spec/**/*.agda")):
         try:
@@ -152,5 +153,5 @@ def proof_spec_violations(worktree, changed):
     return sorted(
         f"{rel}: '{item[0]}' does not prove anything against the spec"
         for index, (rel, item) in enumerate(definitions)
-        if rel in set(changed) and index not in covered
+        if rel in changed and index not in covered
     )
