@@ -214,6 +214,55 @@ class CommitCoAuthorTests(unittest.IsolatedAsyncioTestCase):
             " ".join(rebase),
         )
 
+    async def test_branch_is_rebased_when_base_advanced_before_merge(self):
+        with tempfile.TemporaryDirectory() as directory:
+            worktree = Path(directory)
+            (worktree / "Cargo.toml").write_text("[package]\n")
+            commands = []
+
+            def fake_git(*args, cwd=None, check=True):
+                commands.append(["git", *args])
+                if args[:2] == ("merge-base", "--is-ancestor"):
+                    return SimpleNamespace(returncode=1, stdout="", stderr="")
+                if args[:2] == ("log", "--format=%B%x00"):
+                    return SimpleNamespace(
+                        returncode=0,
+                        stdout=(
+                            "Implement the task\n\n"
+                            "Co-authored-by: maki@qwen <maki@qwen>\n\0"
+                        ),
+                        stderr="",
+                    )
+                return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+            with (
+                patch.object(workflow, "check_base_branch"),
+                patch.object(workflow, "spec_changes", return_value=[]),
+                patch.object(workflow, "git", side_effect=fake_git),
+                patch.object(gitops, "git", side_effect=fake_git),
+                patch.object(
+                    workflow,
+                    "run",
+                    return_value=SimpleNamespace(returncode=0, stdout="", stderr=""),
+                ),
+                patch.object(tasks, "save_todo"),
+                patch.object(tasks, "commit_todo"),
+                patch.object(maki, "MAKI", SimpleNamespace(model="llama-cpp/qwen")),
+            ):
+                await workflow.finalize(
+                    "task", worktree, "task/branch", "master", deque(), []
+                )
+
+        rebase_index = next(
+            index
+            for index, cmd in enumerate(commands)
+            if cmd[:3] == ["git", "rebase", "master"]
+        )
+        merge_index = next(
+            index for index, cmd in enumerate(commands) if cmd[:2] == ["git", "merge"]
+        )
+        self.assertLess(rebase_index, merge_index)
+
 
 class ExecuteAndReviewTests(unittest.IsolatedAsyncioTestCase):
     async def test_proof_gate_failure_is_retried_with_feedback(self):
