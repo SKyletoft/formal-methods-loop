@@ -158,7 +158,11 @@ class Maki:
 MAKI = None
 
 
-def _session_args(session_id, resume):
+def _session_args(session_id, resume, fork_id=None):
+    if fork_id:
+        if not session_id:
+            raise ValueError("fork_id requires a session_id")
+        return ["--resume", session_id, "--fork-session", "--session-id", fork_id]
     if resume:
         if not session_id:
             raise ValueError("resume requires a session_id")
@@ -168,12 +172,12 @@ def _session_args(session_id, resume):
     return None
 
 
-def _maki_invocation(prompt, profile, session_id=None, resume=False):
+def _maki_invocation(prompt, profile, session_id=None, resume=False, fork_id=None):
     allowed = PROFILES[profile]
     cmd = [
         "maki", "--print", "--trust", "--no-plugins", "--exit-on-done",
     ]
-    cmd.extend(_session_args(session_id, resume) or ["--session-id", str(uuid.uuid4())])
+    cmd.extend(_session_args(session_id, resume, fork_id) or ["--session-id", str(uuid.uuid4())])
     cmd.extend([
         "--allowed-tools", ",".join(t for t in ALL_TOOLS if t in allowed),
         "--disallowed-tools", ",".join(t for t in ALL_TOOLS if t not in allowed),
@@ -184,11 +188,13 @@ def _maki_invocation(prompt, profile, session_id=None, resume=False):
     return cmd
 
 
-def _claude_invocation(prompt, profile, thinking=None, session_id=None, resume=False):
+def _claude_invocation(
+    prompt, profile, thinking=None, session_id=None, resume=False, fork_id=None
+):
     spec = claude_model_spec(MAKI.model)
     tools = CLAUDE_PROFILES[profile]
     cmd = ["claude", "-p", "--output-format", "text"]
-    cmd.extend(_session_args(session_id, resume) or ["--no-session-persistence"])
+    cmd.extend(_session_args(session_id, resume, fork_id) or ["--no-session-persistence"])
     if spec:
         cmd.extend(["--model", spec])
     cmd.extend(["--tools", ",".join(tools)])
@@ -215,16 +221,21 @@ def _log_call(cmd, profile, prompt):
     log_prompt(profile, prompt)
 
 
-def _prepare_call(prompt, profile, thinking=None, session_id=None, resume=False):
+def _prepare_call(
+    prompt, profile, thinking=None, session_id=None, resume=False, fork_id=None
+):
     if MAKI is None:
         fail("maki runtime is not initialized")
     if claude_model_spec(MAKI.model) is not None:
         cmd, env = _claude_invocation(
-            prompt, profile, thinking, session_id=session_id, resume=resume
+            prompt, profile, thinking,
+            session_id=session_id, resume=resume, fork_id=fork_id,
         )
         backend = "claude"
     else:
-        cmd = _maki_invocation(prompt, profile, session_id=session_id, resume=resume)
+        cmd = _maki_invocation(
+            prompt, profile, session_id=session_id, resume=resume, fork_id=fork_id
+        )
         env = MAKI.env_for_thinking(thinking)
         backend = "maki"
     _log_call(cmd, profile, prompt)
@@ -251,55 +262,74 @@ async def _run_call_async(cmd, env, backend, cwd):
     return result.stdout.strip()
 
 
-def call_maki(prompt, profile, cwd=ROOT, thinking=None, session_id=None, resume=False):
+def call_maki(
+    prompt, profile, cwd=ROOT, thinking=None, session_id=None, resume=False, fork_id=None
+):
     cmd, env, backend = _prepare_call(
-        prompt, profile, thinking, session_id=session_id, resume=resume
+        prompt, profile, thinking,
+        session_id=session_id, resume=resume, fork_id=fork_id,
     )
     return _run_call(cmd, env, backend, cwd)
 
 
 async def call_maki_async(
-    prompt, profile, cwd=ROOT, thinking=None, session_id=None, resume=False
+    prompt, profile, cwd=ROOT, thinking=None, session_id=None, resume=False, fork_id=None
 ):
     cmd, env, backend = _prepare_call(
-        prompt, profile, thinking, session_id=session_id, resume=resume
+        prompt, profile, thinking,
+        session_id=session_id, resume=resume, fork_id=fork_id,
     )
     return await _run_call_async(cmd, env, backend, cwd)
 
 
-def call_claude(prompt, profile, cwd=ROOT, thinking=None, session_id=None, resume=False):
+def call_claude(
+    prompt, profile, cwd=ROOT, thinking=None, session_id=None, resume=False, fork_id=None
+):
     if MAKI is None:
         fail("maki runtime is not initialized")
     cmd, env = _claude_invocation(
-        prompt, profile, thinking, session_id=session_id, resume=resume
+        prompt, profile, thinking,
+        session_id=session_id, resume=resume, fork_id=fork_id,
     )
     _log_call(cmd, profile, prompt)
     return _run_call(cmd, env, "claude", cwd)
 
 
 async def call_claude_async(
-    prompt, profile, cwd=ROOT, thinking=None, session_id=None, resume=False
+    prompt, profile, cwd=ROOT, thinking=None, session_id=None, resume=False, fork_id=None
 ):
     if MAKI is None:
         fail("maki runtime is not initialized")
     cmd, env = _claude_invocation(
-        prompt, profile, thinking, session_id=session_id, resume=resume
+        prompt, profile, thinking,
+        session_id=session_id, resume=resume, fork_id=fork_id,
     )
     _log_call(cmd, profile, prompt)
     return await _run_call_async(cmd, env, "claude", cwd)
 
 
-async def maki_plan(prompt, cwd=ROOT):
-    return await call_maki_async(prompt, "plan", cwd)
-
-
-async def maki_execute(prompt, cwd=ROOT, thinking=None, session_id=None, resume=False):
+async def maki_plan(
+    prompt, cwd=ROOT, session_id=None, resume=False, fork_id=None
+):
     return await call_maki_async(
-        prompt, "exec", cwd, thinking=thinking, session_id=session_id, resume=resume
+        prompt, "plan", cwd,
+        session_id=session_id, resume=resume, fork_id=fork_id,
     )
 
 
-async def maki_check(prompt, cwd=ROOT, session_id=None, resume=False):
+async def maki_execute(
+    prompt, cwd=ROOT, thinking=None, session_id=None, resume=False, fork_id=None
+):
     return await call_maki_async(
-        prompt, "check", cwd, session_id=session_id, resume=resume
+        prompt, "exec", cwd, thinking=thinking,
+        session_id=session_id, resume=resume, fork_id=fork_id,
+    )
+
+
+async def maki_check(
+    prompt, cwd=ROOT, session_id=None, resume=False, fork_id=None
+):
+    return await call_maki_async(
+        prompt, "check", cwd,
+        session_id=session_id, resume=resume, fork_id=fork_id,
     )

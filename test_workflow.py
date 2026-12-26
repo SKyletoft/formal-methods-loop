@@ -82,6 +82,7 @@ class LoopTests(unittest.TestCase):
             patch.object(tasks, "commit_todo"),
             patch.object(workflow, "check_base_branch"),
             patch.object(workflow, "triage_task", side_effect=triage),
+            patch.object(workflow, "maki_plan", return_value=""),
             patch.object(workflow, "ensure_worktree", return_value=(Path("/tmp"), "branch")),
             patch.object(workflow, "plan_task", return_value="plan"),
             patch.object(workflow, "execute_and_review"),
@@ -303,7 +304,7 @@ class ExecuteAndReviewTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(execute.call_count, 2)
         self.assertIn("proves nothing against the spec", execute.call_args_list[1].args[0])
         self.assertNotIn("exec prompt", execute.call_args_list[1].args[0])
-        self.assertFalse(execute.call_args_list[0].kwargs["resume"])
+        self.assertFalse(execute.call_args_list[0].kwargs.get("resume", False))
         self.assertTrue(execute.call_args_list[1].kwargs["resume"])
         self.assertEqual(
             execute.call_args_list[0].kwargs["session_id"],
@@ -365,7 +366,7 @@ class ExecuteAndReviewTests(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual(execute.call_count, 2)
         self.assertIn("cargo clippy failed", execute.call_args_list[1].args[0])
-        self.assertFalse(execute.call_args_list[0].kwargs["resume"])
+        self.assertFalse(execute.call_args_list[0].kwargs.get("resume", False))
         self.assertTrue(execute.call_args_list[1].kwargs["resume"])
         self.assertEqual(
             execute.call_args_list[0].kwargs["session_id"],
@@ -397,7 +398,7 @@ class ExecuteAndReviewTests(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual(execute.call_count, 2)
         first, second = execute.call_args_list
-        self.assertFalse(first.kwargs["resume"])
+        self.assertFalse(first.kwargs.get("resume", False))
         self.assertTrue(second.kwargs["resume"])
         self.assertEqual(first.kwargs["session_id"], second.kwargs["session_id"])
         self.assertTrue(first.kwargs["session_id"])
@@ -434,6 +435,30 @@ class ExecuteAndReviewTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(check.call_count, 3)
         self.assertIn("not sure", check.call_args_list[2].args[0])
 
+    async def test_first_attempt_forks_exploration_session(self):
+        with tempfile.TemporaryDirectory() as directory:
+            with (
+                patch.object(workflow, "maki_execute", side_effect=["done", "done"]) as execute,
+                patch.object(workflow, "static_check_violations", side_effect=[["bad"], []]),
+                patch.object(workflow, "snapshot_worktree", return_value=("", {})),
+                patch.object(workflow, "ensure_worktree_unchanged"),
+                patch.object(
+                    workflow, "maki_check", side_effect=["looks good", "accept"]
+                ),
+                redirect_stdout(io.StringIO()),
+            ):
+                await workflow.execute_and_review(
+                    "task", "plan", Path(directory), "implementation",
+                    "exec prompt", "review prompt", "accept?",
+                    exploration_id="explore-1",
+                )
+        first, second = execute.call_args_list
+        self.assertEqual(first.kwargs["session_id"], "explore-1")
+        self.assertTrue(first.kwargs["fork_id"])
+        self.assertNotIn("resume", first.kwargs)
+        self.assertEqual(second.kwargs["session_id"], first.kwargs["fork_id"])
+        self.assertTrue(second.kwargs["resume"])
+
 
 class PlanTaskTests(unittest.IsolatedAsyncioTestCase):
     async def test_reprompts_model_on_unclear_acceptance_answer(self):
@@ -448,6 +473,36 @@ class PlanTaskTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(await workflow.plan_task("task", Path("/tmp")), "candidate")
         self.assertEqual(plan.call_count, 3)
         self.assertIn("maybe", plan.call_args_list[2].args[0])
+
+    async def test_plan_task_forks_exploration_session(self):
+        with (
+            patch.object(workflow, "maki_plan", side_effect=["plan", "yes"]) as plan,
+            redirect_stdout(io.StringIO()),
+        ):
+            self.assertEqual(
+                await workflow.plan_task("task", Path("/tmp"), exploration_id="explore-1"),
+                "plan",
+            )
+        first = plan.call_args_list[0].kwargs
+        self.assertEqual(first["session_id"], "explore-1")
+        self.assertTrue(first["fork_id"])
+        self.assertNotIn("resume", first)
+
+    async def test_plan_task_retries_resume_the_fork(self):
+        with (
+            patch.object(
+                workflow, "maki_plan", side_effect=["plan", "no", "plan", "yes"]
+            ) as plan,
+            redirect_stdout(io.StringIO()),
+        ):
+            self.assertEqual(
+                await workflow.plan_task("task", Path("/tmp"), exploration_id="explore-1"),
+                "plan",
+            )
+        fork_id = plan.call_args_list[0].kwargs["fork_id"]
+        retry = plan.call_args_list[2]
+        self.assertEqual(retry.kwargs["session_id"], fork_id)
+        self.assertTrue(retry.kwargs["resume"])
 
 
 class SessionStatsTests(unittest.IsolatedAsyncioTestCase):
@@ -623,12 +678,21 @@ class RunTaskTests(unittest.IsolatedAsyncioTestCase):
             seen["triage"] = display.session_status()
             return None
 
-        async def plan(task, worktree):
+        async def explore(prompt, cwd=None, session_id=None):
+            seen["explore"] = display.session_status()
+            seen["explore_session"] = session_id
+            return ""
+
+        async def plan(task, worktree, exploration_id=None):
             seen["plan"] = display.session_status()
+            seen["plan_exploration"] = exploration_id
             return "plan"
 
         async def execute(*args, **kwargs):
             seen.setdefault("execute", []).append(display.session_status())
+            seen.setdefault("execute_explorations", []).append(
+                kwargs.get("exploration_id")
+            )
 
         async def finalize(*args, **kwargs):
             seen["finalize"] = display.session_status()
@@ -637,6 +701,7 @@ class RunTaskTests(unittest.IsolatedAsyncioTestCase):
         with (
             display.running_task(),
             patch.object(workflow, "triage_task", side_effect=triage),
+            patch.object(workflow, "maki_plan", side_effect=explore),
             patch.object(workflow, "ensure_worktree", return_value=(Path("/tmp"), "branch")),
             patch.object(workflow, "plan_task", side_effect=plan),
             patch.object(workflow, "execute_and_review", side_effect=execute),
@@ -647,13 +712,20 @@ class RunTaskTests(unittest.IsolatedAsyncioTestCase):
 
         self.assertIn("running=1", seen["triage"])
         self.assertIn("triage=1", seen["triage"])
+        self.assertIn("running=1", seen["explore"])
+        self.assertIn("explore=1", seen["explore"])
+        self.assertNotIn("triage=", seen["explore"])
         self.assertIn("running=1", seen["plan"])
         self.assertIn("plan=1", seen["plan"])
         self.assertNotIn("triage=", seen["plan"])
+        self.assertNotIn("explore=", seen["plan"])
         self.assertIn("tests/proofs=1", seen["execute"][0])
         self.assertIn("implementation=1", seen["execute"][1])
         self.assertIn("finalize=1", seen["finalize"])
         self.assertIn("running=0", display.session_status())
+        self.assertTrue(seen["explore_session"])
+        self.assertEqual(seen["plan_exploration"], seen["explore_session"])
+        self.assertEqual(seen["execute_explorations"], [seen["explore_session"]] * 2)
 
     async def test_run_job_marks_task_as_running(self):
         statuses = []
@@ -693,6 +765,7 @@ class RunTaskTests(unittest.IsolatedAsyncioTestCase):
     async def test_tests_stage_uses_expect_failing_tests(self):
         with (
             patch.object(workflow, "triage_task", return_value=None),
+            patch.object(workflow, "maki_plan", return_value=""),
             patch.object(workflow, "ensure_worktree", return_value=(Path("/tmp"), "branch")),
             patch.object(workflow, "plan_task", return_value="plan"),
             patch.object(workflow, "execute_and_review") as execute,
@@ -733,6 +806,7 @@ class StopTests(unittest.TestCase):
             patch.object(tasks, "commit_todo"),
             patch.object(workflow, "check_base_branch"),
             patch.object(workflow, "triage_task", return_value=None),
+            patch.object(workflow, "maki_plan", return_value=""),
             patch.object(workflow, "ensure_worktree", return_value=(Path("/tmp"), "branch")),
             patch.object(workflow, "plan_task", return_value="plan"),
             patch.object(workflow, "execute_and_review"),
@@ -756,7 +830,7 @@ class StopTests(unittest.TestCase):
                 return ["part"]
             return None
 
-        def reject(task, worktree):
+        def reject(task, worktree, exploration_id=None):
             workflow.request_stop()
             raise TaskRejected("rejected")
 
@@ -767,6 +841,7 @@ class StopTests(unittest.TestCase):
             patch.object(tasks, "commit_todo"),
             patch.object(workflow, "check_base_branch"),
             patch.object(workflow, "triage_task", side_effect=triage),
+            patch.object(workflow, "maki_plan", return_value=""),
             patch.object(workflow, "ensure_worktree", return_value=(Path("/tmp"), "branch")),
             patch.object(workflow, "plan_task", side_effect=reject),
             patch.object(workflow, "execute_and_review"),
@@ -841,6 +916,7 @@ class FailureHandlingTests(unittest.TestCase):
             patch.object(tasks, "commit_todo"),
             patch.object(workflow, "check_base_branch"),
             patch.object(workflow, "triage_task", return_value=None),
+            patch.object(workflow, "maki_plan", return_value=""),
             patch.object(workflow, "ensure_worktree", return_value=(Path("/tmp"), "branch")),
             patch.object(workflow, "plan_task", side_effect=[TaskFailure("boom"), "plan"]),
             patch.object(workflow, "execute_and_review"),
@@ -869,6 +945,7 @@ class FailureHandlingTests(unittest.TestCase):
             patch.object(tasks, "commit_todo"),
             patch.object(workflow, "check_base_branch"),
             patch.object(workflow, "triage_task", return_value=None),
+            patch.object(workflow, "maki_plan", return_value=""),
             patch.object(workflow, "ensure_worktree", return_value=(Path("/tmp"), "branch")),
             patch.object(workflow, "plan_task", side_effect=[SpecFix("spec broken"), "plan"]),
             patch.object(workflow, "execute_and_review"),
@@ -904,6 +981,7 @@ class FailureHandlingTests(unittest.TestCase):
             patch.object(tasks, "commit_todo"),
             patch.object(workflow, "check_base_branch"),
             patch.object(workflow, "triage_task", side_effect=triage),
+            patch.object(workflow, "maki_plan", return_value=""),
             patch.object(workflow, "ensure_worktree", return_value=(Path("/tmp"), "branch")),
             patch.object(
                 workflow, "plan_task", side_effect=[TaskRejected("rejected"), "plan", "plan"]

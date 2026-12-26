@@ -29,6 +29,7 @@ SESSION_REJECTS_RETRY = 0
 SESSION_REJECTS_ABORTED = 0
 STAGE_ORDER = (
     "triage",
+    "explore",
     "plan",
     "tests/proofs",
     "implementation",

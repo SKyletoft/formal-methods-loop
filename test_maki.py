@@ -27,7 +27,7 @@ def make_state(directory, api_key="from-maki", model=None, thinking=None, auth=T
 
 def call_runtime(
     model="claude/opus", thinking=None, profile="exec", stdout="  result  \n",
-    call_thinking=None, session_id=None, resume=False,
+    call_thinking=None, session_id=None, resume=False, fork_id=None,
 ):
     with tempfile.TemporaryDirectory() as directory:
         make_state(directory, model=model)
@@ -47,7 +47,7 @@ def call_runtime(
                      redirect_stdout(io.StringIO()):
                     output = maki.call_maki(
                         "do the task", profile, thinking=call_thinking,
-                        session_id=session_id, resume=resume,
+                        session_id=session_id, resume=resume, fork_id=fork_id,
                     )
                 return output, run.call_args, runtime
 
@@ -178,6 +178,16 @@ class ClaudeCallTests(unittest.TestCase):
         self.assertNotIn("--session-id", cmd)
         self.assertNotIn("--no-session-persistence", cmd)
 
+    def test_claude_forks_session_into_chosen_id(self):
+        _, call, _ = call_runtime(
+            model="claude/opus", session_id="parent-1", fork_id="fork-1"
+        )
+        cmd = call.args[0]
+        self.assertEqual(cmd[cmd.index("--resume") + 1], "parent-1")
+        self.assertIn("--fork-session", cmd)
+        self.assertEqual(cmd[cmd.index("--session-id") + 1], "fork-1")
+        self.assertNotIn("--no-session-persistence", cmd)
+
     def test_profile_tool_mappings(self):
         expected = {
             "plan": ["Read", "Grep", "Glob"],
@@ -254,6 +264,21 @@ class ClaudeCallTests(unittest.TestCase):
         cmd = call.args[0]
         self.assertEqual(cmd[cmd.index("--resume") + 1], "session-1")
         self.assertNotIn("--session-id", cmd)
+
+    def test_maki_forks_session_into_chosen_id(self):
+        _, call, _ = call_runtime(
+            model="openrouter/saved-model", session_id="parent-1", fork_id="fork-1"
+        )
+        cmd = call.args[0]
+        self.assertEqual(cmd[cmd.index("--resume") + 1], "parent-1")
+        self.assertIn("--fork-session", cmd)
+        self.assertEqual(cmd[cmd.index("--session-id") + 1], "fork-1")
+
+    def test_session_args_require_session_id(self):
+        with self.assertRaises(ValueError):
+            maki._session_args(None, True)
+        with self.assertRaises(ValueError):
+            maki._session_args(None, False, fork_id="fork-1")
 
     def test_prints_session_status_after_call(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -372,7 +397,10 @@ class AsyncCallTests(unittest.IsolatedAsyncioTestCase):
                     ):
                         call.return_value = "result"
                         self.assertEqual(await maki.maki_plan("prompt"), "result")
-                    call.assert_awaited_once_with("prompt", "plan", maki.ROOT)
+                    call.assert_awaited_once_with(
+                        "prompt", "plan", maki.ROOT,
+                        session_id=None, resume=False, fork_id=None,
+                    )
 
     async def test_maki_execute_forwards_session_arguments(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -393,7 +421,7 @@ class AsyncCallTests(unittest.IsolatedAsyncioTestCase):
                         )
                     call.assert_awaited_once_with(
                         "prompt", "exec", maki.ROOT, thinking="low",
-                        session_id="sid", resume=True,
+                        session_id="sid", resume=True, fork_id=None,
                     )
 
 

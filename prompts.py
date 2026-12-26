@@ -7,6 +7,15 @@ SPEC_RULE = (
     "spec/Interface.agda under spec/, and never modify spec files."
 )
 
+# Exploration stage (run_task): one read-only pass per task, forked by later stages.
+EXPLORE = (
+    "Explore this repository in preparation for the following task:\n\n"
+    "{task}\n\n"
+    "Read the spec, the code, the tests, and the build configuration so you "
+    "know where everything lives. Do not modify any files. Reply with a "
+    "short summary of what you found that is relevant to the task."
+)
+
 # Planning stage (plan_task).
 PLAN = "Write a plan for how to implement the following task:\n{task}"
 PLAN_REVISE = (

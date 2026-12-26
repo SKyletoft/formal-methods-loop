@@ -125,17 +125,31 @@ async def ask_for_extra_attempts(prompt, ask, cwd, label):
     return False
 
 
-async def plan_task(task, worktree):
+async def plan_task(task, worktree, exploration_id=None):
     previous = ""
     limit = MAX_ATTEMPTS
     extra_granted = False
     attempt = 0
+    plan_session = str(uuid.uuid4())
     while attempt < limit:
         attempt += 1
         prompt = prompts.PLAN.format(task=task)
         if previous:
             prompt += prompts.PLAN_REVISE.format(previous=previous)
-        candidate = await maki_plan(prompt, cwd=worktree)
+        if attempt == 1:
+            if exploration_id:
+                candidate = await maki_plan(
+                    prompt, cwd=worktree,
+                    session_id=exploration_id, fork_id=plan_session,
+                )
+            else:
+                candidate = await maki_plan(
+                    prompt, cwd=worktree, session_id=plan_session
+                )
+        else:
+            candidate = await maki_plan(
+                prompt, cwd=worktree, session_id=plan_session, resume=True
+            )
         ok = await ask_decision(
             prompts.PLAN_ACCEPT_STATE.format(plan=candidate, task=task),
             maki_plan,
@@ -202,6 +216,7 @@ async def execute_and_review(
     check_proofs=False,
     expect_failing_tests=False,
     first_attempt_thinking=None,
+    exploration_id=None,
 ):
     session_id = str(uuid.uuid4())
     feedback = ""
@@ -212,7 +227,13 @@ async def execute_and_review(
         attempt += 1
         log(f"{label}: attempt {attempt}/{limit}")
         prompt = execute_prompt if attempt == 1 else feedback
-        session = {"session_id": session_id, "resume": attempt > 1}
+        if attempt == 1:
+            if exploration_id:
+                session = {"session_id": exploration_id, "fork_id": session_id}
+            else:
+                session = {"session_id": session_id}
+        else:
+            session = {"session_id": session_id, "resume": True}
         if attempt == 1 and first_attempt_thinking is not None:
             output = await maki_execute(
                 prompt, worktree, thinking=first_attempt_thinking, **session
@@ -365,10 +386,17 @@ async def run_task(task, base_branch, todo, seen, done, lock=None):
                     log(f"split into {len(added)} subtasks")
                 await asyncio.to_thread(save_todo_safe, todo, done)
             return False
-    with task_stage("plan"):
+    exploration_id = str(uuid.uuid4())
+    with task_stage("explore"):
         async with _locked(lock):
             worktree, branch = await asyncio.to_thread(ensure_worktree, task, base_branch)
-        plan = await plan_task(task, worktree)
+        await maki_plan(
+            prompts.EXPLORE.format(task=task),
+            cwd=worktree,
+            session_id=exploration_id,
+        )
+    with task_stage("plan"):
+        plan = await plan_task(task, worktree, exploration_id)
     with task_stage("tests/proofs"):
         await execute_and_review(
             task,
@@ -380,6 +408,7 @@ async def run_task(task, base_branch, todo, seen, done, lock=None):
             prompts.TESTS_ACCEPT,
             check_proofs=True,
             expect_failing_tests=True,
+            exploration_id=exploration_id,
         )
     with task_stage("implementation"):
         await execute_and_review(
@@ -391,6 +420,7 @@ async def run_task(task, base_branch, todo, seen, done, lock=None):
             prompts.IMPL_REVIEW.format(task=task, plan=plan),
             prompts.IMPL_ACCEPT,
             first_attempt_thinking="low",
+            exploration_id=exploration_id,
         )
     with task_stage("finalize"):
         await finalize(task, worktree, branch, base_branch, todo, done, lock)
