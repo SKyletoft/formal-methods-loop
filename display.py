@@ -192,13 +192,16 @@ def record_reject(retry):
         SESSION_REJECTS_ABORTED += 1
 
 
+def timestamp():
+    return datetime.datetime.now().strftime("%H:%M:%S")
+
+
 def session_status():
     elapsed = max(0, int(time.monotonic() - SESSION_STARTED))
     hours, remainder = divmod(elapsed, 3600)
     minutes, seconds = divmod(remainder, 60)
-    timestamp = datetime.datetime.now().strftime("%H:%M:%S")
     parts = [
-        f"time={timestamp}",
+        f"time={timestamp()}",
         f"elapsed={hours}:{minutes:02d}:{seconds:02d}",
         f"submissions_ok={SESSION_SUBMISSIONS_OK}",
         f"completed_tasks={SESSION_COMPLETED_TASKS}",

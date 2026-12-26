@@ -972,6 +972,7 @@ class StopTests(unittest.TestCase):
             done.append(task)
             workflow.request_stop()
 
+        captured = io.StringIO()
         with (
             patch.object(workflow, "current_branch", return_value="master"),
             patch.object(workflow, "load_todo", return_value=(todo, done)),
@@ -986,12 +987,16 @@ class StopTests(unittest.TestCase):
             patch.object(workflow, "execute_and_review"),
             patch.object(workflow, "finalize", side_effect=finalize),
             patch.object(workflow, "idle_tasks", return_value=[]),
-            redirect_stdout(io.StringIO()),
+            redirect_stdout(captured),
         ):
             workflow.run_loop(max_parallel=1)
 
         self.assertEqual(processed, ["one"])
         self.assertEqual(list(todo), ["two"])
+        self.assertRegex(
+            captured.getvalue(),
+            r"time=\d{2}:\d{2}:\d{2} exit requested; stopping",
+        )
 
     def test_exits_after_rejection_when_stop_requested(self):
         todo = deque(["too big"])

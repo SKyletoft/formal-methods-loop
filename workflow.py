@@ -21,6 +21,7 @@ from display import (
     running_task,
     task_output,
     task_stage,
+    timestamp,
 )
 from errors import SpecFix, TaskFailure, TaskRejected, is_connection_error
 from gitops import (
@@ -531,7 +532,8 @@ async def run_loop_async(watch_input=False, max_parallel=DEFAULT_JOBS):
         nonlocal stopping
         if not stopping:
             stopping = True
-            log(message or stop_message() or "exit requested; stopping")
+            text = message or stop_message() or "exit requested; stopping"
+            log(f"time={timestamp()} {text}")
 
     def notify_eof():
         with suppress(RuntimeError):
