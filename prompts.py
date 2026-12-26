@@ -12,8 +12,7 @@ EXPLORE = (
     "Explore this repository in preparation for the following task:\n\n"
     "{task}\n\n"
     "Read the spec, the code, the tests, and the build configuration so you "
-    "know where everything lives. Do not modify any files. Reply with a "
-    "short summary of what you found that is relevant to the task."
+    "know where everything lives."
 )
 
 # Planning stage (plan_task).
@@ -111,46 +110,42 @@ IDLE_SPEC = (
 TESTS_EXECUTE = (
     "Task: {task}\nPlan:\n{plan}\n\n"
     "Write basic unit tests and mostly QuickCheck property tests, plus "
-    "matching Agda proofs in backend/ImplProofs.agda. Every property must "
+    "matching Agda proofs in `backend/ImplProofs.agda`. Every property must "
     "have a proof there, and proofs and property tests must check the same "
     "thing; remove any proof unrelated to the spec: every proof must state "
     "something about the spec, and definitions that mention nothing from the "
     "spec are only allowed as helpers used by such proofs. Do not implement "
     "production code: stub any new production functions or types so the "
-    "tests compile, but leave their behavior unimplemented and the tests "
+    "tests compile, but leave their behaviour unimplemented and the tests "
     "failing for the implementation stage. Use the Nix devShell for commands. "
     "{spec} If a required property cannot be proved, start your reply with "
     "SPEC_FIX and explain the problem and the spec fix needed. Reply done "
     "when complete."
 )
 TESTS_REVIEW = (
-    "Task: {task}\nPlan:\n{plan}\n\n"
-    + REVIEW_RULE
-    + " The loop has already run cargo fmt, clippy, Agda typechecking, and "
-    "verified the tests compile and fail as expected (red phase). Focus on "
-    "spec fidelity and alignment: reject if the tests and proofs do not "
-    "align with the task goal or spec, if proofs and property tests do not "
-    "check the same thing, if any proof is unrelated or useless, or if a "
-    "required property is unproved. Do not modify files. {spec}"
+    "Task: {task}\nPlan:\n{plan}\n\n{REVIEW_RULE}\n\n"
+    "The tests have been mechanically accepted as the red phase of"
+    "TDD. Focus on spec fidelity and alignment: reject if the tests"
+    "and proofs do not align with the task goal or spec, if proofs and"
+    "property tests do not check the same thing, if any proof is"
+    "unrelated or useless, or if a required property is unproved."
+    "Do not modify files. {spec}"
 )
 TESTS_ACCEPT = "Should these tests and proofs be accepted?"
 IMPL_EXECUTE = (
     "Task: {task}\nPlan:\n{plan}\n\n"
-    "Implement this task in Rust following the spec and plan: diesel, "
-    "rocket, sqlite; cache in memory is allowed but store everything in the "
-    "DB before serving; production DB persistent; keep cargo deps "
-    "conservative and put non-Rust packages in flake.nix; ensure the "
-    "program is runnable with nix run. Run tests/clippy in the Nix "
-    "DevShell. Do not commit or merge. {spec} Reply done when complete, or "
+    "Implement this task in Rust following the spec and plan. "
+    "Do not add any additional tests. "
+    "Do not commit or merge. {spec} Reply done when complete, or "
     "start with SPEC_FIX if the spec makes it impossible."
 )
 IMPL_REVIEW = (
     "Task: {task}\nPlan:\n{plan}\n\n"
-    + REVIEW_RULE
-    + "Review this diff for anything really stupid or ugly"
-    + " (performance issues, unidiomatic code...)."
-    + " Reject if it has changed the tests or proofs."
-    + " Reject if it has diverged from the plan."
-    + " Do not modify files."
+    "{REVIEW_RULE}\n"
+    "Review this diff for anything really stupid or ugly "
+    "(performance issues, unidiomatic code...). "
+    "Reject if it has changed the tests or proofs. "
+    "Reject if it has diverged from the plan. "
+    "Do not modify files."
 )
 IMPL_ACCEPT = "Should this implementation be accepted?"
