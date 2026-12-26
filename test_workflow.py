@@ -451,7 +451,7 @@ class PlanTaskTests(unittest.IsolatedAsyncioTestCase):
 
 
 class SessionStatsTests(unittest.IsolatedAsyncioTestCase):
-    async def test_plan_decisions_update_pass_and_reject_counts(self):
+    async def test_plan_decisions_update_submission_and_reject_counts(self):
         display.reset_session_stats()
         with (
             patch.object(
@@ -463,11 +463,11 @@ class SessionStatsTests(unittest.IsolatedAsyncioTestCase):
         ):
             self.assertEqual(await workflow.plan_task("task", Path("/tmp")), "plan")
         self.assertEqual(plan.call_count, 4)
-        self.assertEqual(display.SESSION_PASSES, 1)
+        self.assertEqual(display.SESSION_SUBMISSIONS_OK, 1)
         self.assertEqual(display.SESSION_REJECTS_RETRY, 1)
         self.assertEqual(display.SESSION_REJECTS_ABORTED, 0)
 
-    async def test_review_decisions_update_pass_and_reject_counts(self):
+    async def test_review_decisions_update_submission_and_reject_counts(self):
         display.reset_session_stats()
         with tempfile.TemporaryDirectory() as directory:
             with (
@@ -482,7 +482,7 @@ class SessionStatsTests(unittest.IsolatedAsyncioTestCase):
                     "task", "plan", Path(directory), "implementation",
                     "exec prompt", "review prompt", "accept?",
                 )
-        self.assertEqual(display.SESSION_PASSES, 1)
+        self.assertEqual(display.SESSION_SUBMISSIONS_OK, 1)
         self.assertEqual(display.SESSION_REJECTS_RETRY, 1)
         self.assertEqual(display.SESSION_REJECTS_ABORTED, 0)
 
@@ -498,7 +498,7 @@ class SessionStatsTests(unittest.IsolatedAsyncioTestCase):
         ):
             with self.assertRaises(TaskRejected):
                 await workflow.plan_task("task", Path("/tmp"))
-        self.assertEqual(display.SESSION_PASSES, 0)
+        self.assertEqual(display.SESSION_SUBMISSIONS_OK, 0)
         self.assertEqual(display.SESSION_REJECTS_RETRY, 2)
         self.assertEqual(display.SESSION_REJECTS_ABORTED, 1)
 
@@ -519,7 +519,7 @@ class SessionStatsTests(unittest.IsolatedAsyncioTestCase):
                         "task", "plan", Path(directory), "implementation",
                         "exec prompt", "review prompt", "accept?",
                     )
-        self.assertEqual(display.SESSION_PASSES, 0)
+        self.assertEqual(display.SESSION_SUBMISSIONS_OK, 0)
         self.assertEqual(display.SESSION_REJECTS_RETRY, 2)
         self.assertEqual(display.SESSION_REJECTS_ABORTED, 1)
 
@@ -579,7 +579,25 @@ class RunTaskTests(unittest.IsolatedAsyncioTestCase):
             await workflow._run_job("task", "master", deque(), set(), [], asyncio.Lock(), 0)
 
         self.assertIn("running=1", statuses[0])
+        self.assertIn("completed_tasks=0", statuses[0])
         self.assertIn("running=0", display.session_status())
+        self.assertIn("completed_tasks=1", display.session_status())
+
+    async def test_run_job_does_not_count_split_task_as_completed(self):
+        async def fake_run_task(*args):
+            return False
+
+        display.reset_session_stats()
+        with (
+            patch.object(workflow, "run_task", side_effect=fake_run_task),
+            redirect_stdout(io.StringIO()),
+        ):
+            outcome = await workflow._run_job(
+                "task", "master", deque(), set(), [], asyncio.Lock(), 0
+            )
+
+        self.assertEqual(outcome, "split")
+        self.assertEqual(display.SESSION_COMPLETED_TASKS, 0)
 
     async def test_tests_stage_uses_expect_failing_tests(self):
         with (

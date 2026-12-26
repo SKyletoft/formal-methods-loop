@@ -23,7 +23,8 @@ _TASK_OUTPUT = contextvars.ContextVar("task_output", default=None)
 _CURRENT_STAGE = contextvars.ContextVar("task_stage", default=None)
 _OUTPUT_LOCK = threading.RLock()
 SESSION_STARTED = time.monotonic()
-SESSION_PASSES = 0
+SESSION_SUBMISSIONS_OK = 0
+SESSION_COMPLETED_TASKS = 0
 SESSION_REJECTS_RETRY = 0
 SESSION_REJECTS_ABORTED = 0
 STAGE_ORDER = (
@@ -127,11 +128,12 @@ def log(message):
 
 
 def reset_session_stats():
-    global SESSION_STARTED, SESSION_PASSES, RUNNING_TASKS
-    global SESSION_REJECTS_RETRY, SESSION_REJECTS_ABORTED
+    global SESSION_STARTED, SESSION_SUBMISSIONS_OK, SESSION_COMPLETED_TASKS
+    global SESSION_REJECTS_RETRY, SESSION_REJECTS_ABORTED, RUNNING_TASKS
     clear_status()
     SESSION_STARTED = time.monotonic()
-    SESSION_PASSES = 0
+    SESSION_SUBMISSIONS_OK = 0
+    SESSION_COMPLETED_TASKS = 0
     SESSION_REJECTS_RETRY = 0
     SESSION_REJECTS_ABORTED = 0
     RUNNING_TASKS = 0
@@ -165,9 +167,14 @@ def task_stage(stage):
         _CURRENT_STAGE.reset(token)
 
 
-def record_pass():
-    global SESSION_PASSES
-    SESSION_PASSES += 1
+def record_submission_ok():
+    global SESSION_SUBMISSIONS_OK
+    SESSION_SUBMISSIONS_OK += 1
+
+
+def record_completed_task():
+    global SESSION_COMPLETED_TASKS
+    SESSION_COMPLETED_TASKS += 1
 
 
 def record_reject(retry):
@@ -186,7 +193,8 @@ def session_status():
     parts = [
         f"time={timestamp}",
         f"elapsed={hours}:{minutes:02d}:{seconds:02d}",
-        f"pass={SESSION_PASSES}",
+        f"submissions_ok={SESSION_SUBMISSIONS_OK}",
+        f"completed_tasks={SESSION_COMPLETED_TASKS}",
         f"reject_retry={SESSION_REJECTS_RETRY}",
         f"reject_aborted={SESSION_REJECTS_ABORTED}",
         f"running={RUNNING_TASKS}",

@@ -12,8 +12,9 @@ from config import DEFAULT_JOBS, MAX_ATTEMPTS, ROOT
 from display import (
     log,
     log_session_status,
-    record_pass,
+    record_completed_task,
     record_reject,
+    record_submission_ok,
     reset_session_stats,
     running_task,
     task_output,
@@ -129,7 +130,7 @@ async def plan_task(task, worktree):
             "no",
         )
         if ok == "yes":
-            record_pass()
+            record_submission_ok()
             return candidate
         record_reject(retry=attempt < MAX_ATTEMPTS)
         previous = candidate
@@ -222,7 +223,7 @@ async def execute_and_review(
         )
         await asyncio.to_thread(ensure_worktree_unchanged, worktree, before, label)
         if verdict == "accept":
-            record_pass()
+            record_submission_ok()
             return
         record_reject(retry=attempt < MAX_ATTEMPTS)
         feedback = prompts.REVIEW_FEEDBACK.format(review=review)
@@ -376,7 +377,10 @@ async def _run_job(task, base_branch, todo, seen, done, state_lock, color_index)
                     todo.append(task)
                     await asyncio.to_thread(save_todo_safe, todo, done)
                 return "failed"
-        return "completed" if completed else "split"
+        if completed:
+            record_completed_task()
+            return "completed"
+        return "split"
 
 
 async def _status_ticker():
