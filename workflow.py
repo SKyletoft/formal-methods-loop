@@ -406,7 +406,9 @@ async def run_task(task, base_branch, todo, seen, done, lock=None):
             worktree,
             "tests/proofs",
             prompts.TESTS_EXECUTE.format(task=task, plan=plan, spec=prompts.SPEC_RULE),
-            prompts.TESTS_REVIEW.format(task=task, plan=plan, spec=prompts.SPEC_RULE),
+            prompts.TESTS_REVIEW.format(
+                task=task, plan=plan, spec=prompts.SPEC_RULE, review_rule=prompts.REVIEW_RULE
+            ),
             prompts.TESTS_ACCEPT,
             check_proofs=True,
             expect_failing_tests=True,
@@ -419,7 +421,9 @@ async def run_task(task, base_branch, todo, seen, done, lock=None):
             worktree,
             "implementation",
             prompts.IMPL_EXECUTE.format(task=task, plan=plan, spec=prompts.SPEC_RULE),
-            prompts.IMPL_REVIEW.format(task=task, plan=plan),
+            prompts.IMPL_REVIEW.format(
+                task=task, plan=plan, review_rule=prompts.REVIEW_RULE
+            ),
             prompts.IMPL_ACCEPT,
             first_attempt_thinking="low",
             exploration_id=exploration_id,

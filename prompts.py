@@ -123,7 +123,7 @@ TESTS_EXECUTE = (
     "when complete."
 )
 TESTS_REVIEW = (
-    "Task: {task}\nPlan:\n{plan}\n\n{REVIEW_RULE}\n\n"
+    "Task: {task}\nPlan:\n{plan}\n\n{review_rule}\n\n"
     "The tests have been mechanically accepted as the red phase of"
     "TDD. Focus on spec fidelity and alignment: reject if the tests"
     "and proofs do not align with the task goal or spec, if proofs and"
@@ -141,7 +141,7 @@ IMPL_EXECUTE = (
 )
 IMPL_REVIEW = (
     "Task: {task}\nPlan:\n{plan}\n\n"
-    "{REVIEW_RULE}\n"
+    "{review_rule}\n"
     "Review this diff for anything really stupid or ugly "
     "(performance issues, unidiomatic code...). "
     "Reject if it has changed the tests or proofs. "
