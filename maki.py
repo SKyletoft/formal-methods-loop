@@ -17,12 +17,15 @@ ALL_TOOLS = (
     "code_execution view_image list"
 ).split()
 PROFILES = {
-    "plan": {"index", "read", "grep", "glob", "list"},
+    "plan": {"index", "read", "grep", "glob", "list", "task", "skill"},
     "exec": {
         "index", "read", "write", "edit", "multiedit", "edit_lines",
-        "bash", "grep", "glob", "list",
+        "bash", "grep", "glob", "list", "task", "skill", "code_execution",
     },
-    "check": {"index", "read", "bash", "grep", "glob", "list"},
+    "check": {
+        "index", "read", "bash", "grep", "glob", "list",
+        "task", "skill", "code_execution",
+    },
 }
 CLAUDE_PROFILES = {
     "plan": ["Read", "Grep", "Glob"],

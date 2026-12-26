@@ -252,6 +252,24 @@ class ClaudeCallTests(unittest.TestCase):
             Path(runtime.env["XDG_STATE_HOME"]).parent.name.startswith("fmloop-maki-")
         )
 
+    def test_profile_tool_sets(self):
+        self.assertEqual(
+            maki.PROFILES,
+            {
+                "plan": {"index", "read", "grep", "glob", "list", "task", "skill"},
+                "exec": {
+                    "index", "read", "write", "edit", "multiedit", "edit_lines",
+                    "bash", "grep", "glob", "list", "task", "skill", "code_execution",
+                },
+                "check": {
+                    "index", "read", "bash", "grep", "glob", "list",
+                    "task", "skill", "code_execution",
+                },
+            },
+        )
+        for tools in maki.PROFILES.values():
+            self.assertTrue(tools <= set(maki.ALL_TOOLS))
+
     def test_maki_uses_chosen_session_and_resumes_it(self):
         _, call, _ = call_runtime(model="openrouter/saved-model", session_id="session-1")
         cmd = call.args[0]
