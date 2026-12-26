@@ -74,7 +74,7 @@ def stop_requested():
     return _STOP_REQUESTED
 
 
-def start_stdin_watcher(stream=None):
+def start_stdin_watcher(stream=None, on_eof=None):
     stream = stream or sys.stdin
     try:
         if not stream.isatty():
@@ -90,6 +90,8 @@ def start_stdin_watcher(stream=None):
                 return
             if char in ("", b""):
                 request_stop()
+                if on_eof is not None:
+                    on_eof()
                 return
 
     thread = threading.Thread(target=watch, daemon=True)
@@ -452,22 +454,28 @@ async def run_loop_async(watch_input=False, max_parallel=DEFAULT_JOBS):
         raise ValueError("max_parallel must be at least 1")
     reset_session_stats()
     reset_stop()
-    if watch_input:
-        start_stdin_watcher()
     state_lock = asyncio.Lock()
-    base_branch = await asyncio.to_thread(current_branch)
-    todo, done = load_todo()
-    await asyncio.to_thread(save_todo_safe, todo, done)
-    seen = {task_key(task) for task in todo} | {task_key(task) for task in done}
     running = {}
     stopping = False
     color_index = 0
+    loop = asyncio.get_running_loop()
 
     def mark_stopping(message="exit requested; stopping"):
         nonlocal stopping
         if not stopping:
             stopping = True
             log(message)
+
+    def notify_eof():
+        with suppress(RuntimeError):
+            loop.call_soon_threadsafe(mark_stopping)
+
+    if watch_input:
+        start_stdin_watcher(on_eof=notify_eof)
+    base_branch = await asyncio.to_thread(current_branch)
+    todo, done = load_todo()
+    await asyncio.to_thread(save_todo_safe, todo, done)
+    seen = {task_key(task) for task in todo} | {task_key(task) for task in done}
 
     ticker = asyncio.create_task(_status_ticker()) if _stdout_is_tty() else None
     try:

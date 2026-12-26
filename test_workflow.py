@@ -799,6 +799,22 @@ class StopTests(unittest.TestCase):
         thread.join(timeout=1)
         self.assertTrue(workflow.stop_requested())
 
+    def test_stdin_eof_invokes_on_eof_callback(self):
+        class FakeStdin:
+            def isatty(self):
+                return True
+
+            def read(self, size=1):
+                return ""
+
+        calls = []
+        thread = workflow.start_stdin_watcher(
+            FakeStdin(), on_eof=lambda: calls.append("eof")
+        )
+        thread.join(timeout=1)
+        self.assertTrue(workflow.stop_requested())
+        self.assertEqual(calls, ["eof"])
+
     def test_non_tty_stdin_is_not_watched(self):
         class NotTty:
             def isatty(self):
@@ -1007,6 +1023,51 @@ class ParallelTests(unittest.IsolatedAsyncioTestCase):
         ):
             await workflow.run_loop_async(max_parallel=1)
         self.assertGreaterEqual(status.call_count, 2)
+        self.assertEqual(done, ["one"])
+
+    async def test_ctrl_d_prints_cancellation_message_before_tasks_finish(self):
+        class TtyStringIO(io.StringIO):
+            def isatty(self):
+                return True
+
+        todo = deque(["one"])
+        done = []
+        started = asyncio.Event()
+        release = asyncio.Event()
+        callbacks = []
+
+        async def fake_run_task(task, *args):
+            started.set()
+            await release.wait()
+            done.append(task)
+            return True
+
+        def fake_watcher(stream=None, on_eof=None):
+            callbacks.append(on_eof)
+            return None
+
+        captured = TtyStringIO()
+        with (
+            patch.object(workflow, "current_branch", return_value="master"),
+            patch.object(workflow, "load_todo", return_value=(todo, done)),
+            patch.object(tasks, "save_todo"),
+            patch.object(tasks, "commit_todo"),
+            patch.object(workflow, "check_base_branch"),
+            patch.object(workflow, "run_task", side_effect=fake_run_task),
+            patch.object(workflow, "idle_tasks", return_value=[]),
+            patch.object(workflow, "start_stdin_watcher", side_effect=fake_watcher),
+            redirect_stdout(captured),
+        ):
+            loop_task = asyncio.create_task(
+                workflow.run_loop_async(watch_input=True, max_parallel=1)
+            )
+            await started.wait()
+            callbacks[0]()
+            await asyncio.sleep(0.01)
+            before_release = captured.getvalue()
+            release.set()
+            await loop_task
+        self.assertIn("exit requested; stopping", before_release)
         self.assertEqual(done, ["one"])
 
 
