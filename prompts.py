@@ -147,10 +147,10 @@ IMPL_EXECUTE = (
 IMPL_REVIEW = (
     "Task: {task}\nPlan:\n{plan}\n\n"
     + REVIEW_RULE
-    + " The loop has already run cargo fmt, clippy, Agda typechecking without "
-    "postulates, and all tests passing. Focus on spec fidelity and "
-    "alignment: review the implementation in the worktree for spec fidelity, "
-    "performance, DB-before-serving, persistent production DB, "
-    "dependency/flake rules, and nix run runnability. Do not modify files."
+    + "Review this diff for anything really stupid or ugly"
+    + " (performance issues, unidiomatic code...)."
+    + " Reject if it has changed the tests or proofs."
+    + " Reject if it has diverged from the plan."
+    + " Do not modify files."
 )
 IMPL_ACCEPT = "Should this implementation be accepted?"
