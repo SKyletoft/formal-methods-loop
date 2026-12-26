@@ -82,12 +82,18 @@ class Maki:
         plan_model=None,
         impl_model=None,
         review_model=None,
+        plan_thinking=None,
+        impl_thinking=None,
+        review_thinking=None,
     ):
         self.model = model
         self.thinking = thinking
         self.plan_model = plan_model
         self.impl_model = impl_model
         self.review_model = review_model
+        self.plan_thinking = plan_thinking
+        self.impl_thinking = impl_thinking
+        self.review_thinking = review_thinking
         self.env = None
         self.claude_env = None
         self._tmp = None
@@ -102,9 +108,24 @@ class Maki:
         }
         return {role: overrides[role] or self.model for role in MODEL_ROLES}
 
+    def _stage_thinkings(self):
+        overrides = {
+            "plan": self.plan_thinking,
+            "impl": self.impl_thinking,
+            "review": self.review_thinking,
+        }
+        return {
+            role: overrides[role] if overrides[role] is not None else self.thinking
+            for role in MODEL_ROLES
+        }
+
     def model_for(self, profile, role=None):
         role = role or PROFILE_ROLES[profile]
         return self._stage_models()[role]
+
+    def thinking_for(self, profile, role=None):
+        role = role or PROFILE_ROLES[profile]
+        return self._stage_thinkings()[role]
 
     def same_backend(self, profile_a, profile_b):
         return model_backend(self.model_for(profile_a)) == model_backend(
@@ -169,19 +190,26 @@ class Maki:
         return self
 
     def _log_models(self, stage_models):
-        values = set(stage_models.values())
-        thinking = self.thinking or "default"
-        if len(values) == 1:
-            model = next(iter(values))
+        stage_thinkings = self._stage_thinkings()
+        models = set(stage_models.values())
+        thinkings = set(stage_thinkings.values())
+        if len(models) == 1 and len(thinkings) == 1:
+            model = next(iter(models))
+            thinking = next(iter(thinkings))
             log(
-                f"{model_backend(model)}: model={model or 'default'}, thinking={thinking}"
+                f"{model_backend(model)}: model={model or 'default'}, "
+                f"thinking={thinking or 'default'}"
             )
             return
         parts = []
         for role in MODEL_ROLES:
             model = stage_models[role]
-            parts.append(f"{role}={model or 'default'} ({model_backend(model)})")
-        log("models: " + ", ".join(parts) + f", thinking={thinking}")
+            thinking = stage_thinkings[role]
+            parts.append(
+                f"{role}={model or 'default'} "
+                f"({model_backend(model)}, thinking={thinking or 'default'})"
+            )
+        log("stages: " + ", ".join(parts))
 
     def env_for_thinking(self, thinking=None):
         if thinking is None or thinking == self.thinking:
@@ -287,6 +315,8 @@ def _prepare_call(
     if MAKI is None:
         fail("maki runtime is not initialized")
     model = MAKI.model_for(profile, role)
+    if thinking is None:
+        thinking = MAKI.thinking_for(profile, role)
     if claude_model_spec(model) is not None:
         cmd, env = _claude_invocation(
             prompt, profile, thinking,
@@ -353,6 +383,8 @@ def call_claude(
 ):
     if MAKI is None:
         fail("maki runtime is not initialized")
+    if thinking is None:
+        thinking = MAKI.thinking_for(profile, role)
     cmd, env = _claude_invocation(
         prompt, profile, thinking,
         session_id=session_id, resume=resume, fork_id=fork_id,
@@ -368,6 +400,8 @@ async def call_claude_async(
 ):
     if MAKI is None:
         fail("maki runtime is not initialized")
+    if thinking is None:
+        thinking = MAKI.thinking_for(profile, role)
     cmd, env = _claude_invocation(
         prompt, profile, thinking,
         session_id=session_id, resume=resume, fork_id=fork_id,

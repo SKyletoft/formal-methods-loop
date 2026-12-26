@@ -31,6 +31,29 @@ class ArgumentTests(unittest.TestCase):
         self.assertIsNone(options.impl_model)
         self.assertIsNone(options.review_model)
 
+    def test_parses_stage_thinking_overrides(self):
+        options = loop.parse_args([
+            "--thinking", "high",
+            "--plan-thinking", "low",
+            "--impl-thinking", "medium",
+            "--review-thinking", "8192",
+        ])
+        self.assertEqual(options.thinking, "high")
+        self.assertEqual(options.plan_thinking, "low")
+        self.assertEqual(options.impl_thinking, "medium")
+        self.assertEqual(options.review_thinking, "8192")
+
+    def test_stage_thinking_overrides_default_to_none(self):
+        options = loop.parse_args([])
+        self.assertIsNone(options.plan_thinking)
+        self.assertIsNone(options.impl_thinking)
+        self.assertIsNone(options.review_thinking)
+
+    def test_rejects_invalid_stage_thinking_level(self):
+        with redirect_stderr(io.StringIO()):
+            with self.assertRaises(SystemExit):
+                loop.parse_args(["--plan-thinking", "lots"])
+
     def test_accepts_numeric_thinking_budget(self):
         options = loop.parse_args(["--thinking", "8192"])
         self.assertEqual(options.thinking, "8192")

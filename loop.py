@@ -56,6 +56,24 @@ def parse_args(argv=None):
         help="thinking level for maki: " + ", ".join(THINKING_LEVELS) + ", or a token budget",
     )
     parser.add_argument(
+        "--plan-thinking",
+        type=thinking_level,
+        metavar="LEVEL",
+        help="thinking level for planning stages (overrides --thinking)",
+    )
+    parser.add_argument(
+        "--impl-thinking",
+        type=thinking_level,
+        metavar="LEVEL",
+        help="thinking level for implementation stages (overrides --thinking)",
+    )
+    parser.add_argument(
+        "--review-thinking",
+        type=thinking_level,
+        metavar="LEVEL",
+        help="thinking level for review and triage stages (overrides --thinking)",
+    )
+    parser.add_argument(
         "-j", "--jobs", "--parallel",
         dest="jobs",
         type=positive_int,
@@ -76,6 +94,9 @@ def main(options=None):
             plan_model=getattr(options, "plan_model", None),
             impl_model=getattr(options, "impl_model", None),
             review_model=getattr(options, "review_model", None),
+            plan_thinking=getattr(options, "plan_thinking", None),
+            impl_thinking=getattr(options, "impl_thinking", None),
+            review_thinking=getattr(options, "review_thinking", None),
         ) as runtime:
             maki.MAKI = runtime
             workflow.run_loop(

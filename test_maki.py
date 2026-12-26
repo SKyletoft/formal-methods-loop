@@ -29,6 +29,7 @@ def call_runtime(
     model="claude/opus", thinking=None, profile="exec", stdout="  result  \n",
     call_thinking=None, session_id=None, resume=False, fork_id=None, role=None,
     plan_model=None, impl_model=None, review_model=None,
+    plan_thinking=None, impl_thinking=None, review_thinking=None,
 ):
     with tempfile.TemporaryDirectory() as directory:
         make_state(directory, model=model)
@@ -45,6 +46,9 @@ def call_runtime(
                 plan_model=plan_model,
                 impl_model=impl_model,
                 review_model=review_model,
+                plan_thinking=plan_thinking,
+                impl_thinking=impl_thinking,
+                review_thinking=review_thinking,
             ) as runtime:
                 completed = SimpleNamespace(stdout=stdout)
                 with patch.object(maki, "MAKI", runtime), \
@@ -435,6 +439,78 @@ class StageModelTests(unittest.TestCase):
                 with maki.Maki(plan_model="claude/opus") as runtime:
                     self.assertTrue(runtime.same_backend("exec", "check"))
                     self.assertFalse(runtime.same_backend("plan", "exec"))
+
+
+class StageThinkingTests(unittest.TestCase):
+    def test_stage_thinking_overrides_apply_per_profile(self):
+        kwargs = dict(
+            model="claude/opus",
+            thinking="high",
+            plan_thinking="low",
+            impl_thinking="medium",
+            review_thinking="max",
+        )
+        cases = [
+            ("plan", ["--effort", "low"]),
+            ("exec", ["--effort", "medium"]),
+            ("check", ["--effort", "max"]),
+        ]
+        for profile, effort in cases:
+            with self.subTest(profile=profile):
+                _, call, runtime = call_runtime(profile=profile, **kwargs)
+                cmd = call.args[0]
+                tail = cmd[cmd.index("--disallowedTools") + 2:cmd.index("--")]
+                self.assertEqual(tail, effort)
+                self.assertEqual(
+                    runtime.thinking_for(profile),
+                    {"plan": "low", "exec": "medium", "check": "max"}[profile],
+                )
+
+    def test_stage_thinking_falls_back_to_generic_thinking(self):
+        _, call, _ = call_runtime(
+            model="claude/opus", thinking="high", plan_thinking="low", profile="exec"
+        )
+        cmd = call.args[0]
+        self.assertEqual(cmd[cmd.index("--effort") + 1], "high")
+
+    def test_role_override_uses_review_thinking_with_plan_profile(self):
+        _, call, _ = call_runtime(
+            model="claude/opus",
+            plan_thinking="low",
+            review_thinking="max",
+            profile="plan",
+            role="review",
+        )
+        cmd = call.args[0]
+        self.assertEqual(cmd[cmd.index("--effort") + 1], "max")
+
+    def test_call_thinking_override_beats_stage_thinking(self):
+        _, call, _ = call_runtime(
+            model="claude/opus",
+            impl_thinking="high",
+            call_thinking="low",
+            profile="exec",
+        )
+        cmd = call.args[0]
+        self.assertEqual(cmd[cmd.index("--effort") + 1], "low")
+
+    def test_maki_stage_thinking_uses_separate_state_dir(self):
+        with tempfile.TemporaryDirectory() as directory:
+            make_state(directory, model="openrouter/base")
+            with patch.dict(os.environ, {"XDG_STATE_HOME": directory}):
+                with maki.Maki(thinking="high", impl_thinking="low") as runtime:
+                    completed = SimpleNamespace(stdout="done\n")
+                    with (
+                        patch.object(maki, "MAKI", runtime),
+                        patch.object(maki, "run", return_value=completed) as run,
+                        patch.object(maki, "log_prompt"),
+                        redirect_stdout(io.StringIO()),
+                    ):
+                        maki.call_maki("do the task", "exec")
+                    state = Path(run.call_args.kwargs["env"]["XDG_STATE_HOME"]) / "maki"
+                    self.assertEqual((state / "thinking").read_text(), "low")
+                    primary = Path(runtime.env["XDG_STATE_HOME"]) / "maki"
+                    self.assertEqual((primary / "thinking").read_text(), "high")
 
 
 class ThinkingOverrideTests(unittest.TestCase):
