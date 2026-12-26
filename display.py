@@ -20,6 +20,7 @@ TASK_COLORS = (
     "\x1b[31m",
 )
 _TASK_OUTPUT = contextvars.ContextVar("task_output", default=None)
+_ACTIVE_OUTPUTS = []
 _CURRENT_STAGE = contextvars.ContextVar("task_stage", default=None)
 _OUTPUT_LOCK = threading.RLock()
 SESSION_STARTED = time.monotonic()
@@ -90,24 +91,25 @@ class TaskOutput:
         self._chunks = []
 
     def write(self, text):
-        self._chunks.append(text)
+        with _OUTPUT_LOCK:
+            self._chunks.append(text)
 
     def flush(self):
-        if not self._chunks:
-            return
-        body = "".join(self._chunks)
-        self._chunks.clear()
-        if not body.endswith("\n"):
-            body += "\n"
-        block = f"[loop] task output: {self.label}\n" + body
-        if color_enabled():
-            block = "".join(
-                f"{self.color}{line[:-1]}{ANSI_RESET}\n"
-                if line.endswith("\n")
-                else f"{self.color}{line}{ANSI_RESET}"
-                for line in block.splitlines(keepends=True)
-            )
         with _OUTPUT_LOCK:
+            if not self._chunks:
+                return
+            body = "".join(self._chunks)
+            self._chunks.clear()
+            if not body.endswith("\n"):
+                body += "\n"
+            block = f"[loop] task output: {self.label}\n" + body
+            if color_enabled():
+                block = "".join(
+                    f"{self.color}{line[:-1]}{ANSI_RESET}\n"
+                    if line.endswith("\n")
+                    else f"{self.color}{line}{ANSI_RESET}"
+                    for line in block.splitlines(keepends=True)
+                )
             _clear_status_locked()
             sys.stdout.write(block)
             sys.stdout.flush()
@@ -116,11 +118,15 @@ class TaskOutput:
 @contextmanager
 def task_output(label, color_index):
     output = TaskOutput(label, TASK_COLORS[color_index % len(TASK_COLORS)])
+    with _OUTPUT_LOCK:
+        _ACTIVE_OUTPUTS.append(output)
     token = _TASK_OUTPUT.set(output)
     try:
         yield output
     finally:
         _TASK_OUTPUT.reset(token)
+        with _OUTPUT_LOCK:
+            _ACTIVE_OUTPUTS.remove(output)
         output.flush()
 
 
@@ -211,6 +217,8 @@ def log_session_status():
     global STATUS_WIDTH
     line = f"[loop] session: {session_status()}"
     with _OUTPUT_LOCK:
+        for output in list(_ACTIVE_OUTPUTS):
+            output.flush()
         _clear_status_locked()
         sys.stdout.write(line)
         sys.stdout.flush()

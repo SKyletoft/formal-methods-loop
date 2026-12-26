@@ -135,7 +135,7 @@ class TaskOutputTests(unittest.TestCase):
         self.assertIn(display.TASK_COLORS[1] + "[loop] task output: task two", output)
         self.assertIn(display.ANSI_RESET, output)
 
-    def test_session_status_is_not_buffered_inside_task(self):
+    def test_session_status_update_flushes_pending_task_output(self):
         with (
             redirect_stdout(io.StringIO()) as captured,
             patch.object(display, "session_status", return_value="status"),
@@ -143,12 +143,53 @@ class TaskOutputTests(unittest.TestCase):
         ):
             with display.task_output("task one", 0):
                 display.log("hello")
+                self.assertEqual(captured.getvalue(), "")
                 display.log_session_status()
-                self.assertEqual(captured.getvalue(), "[loop] session: status")
+                self.assertEqual(
+                    captured.getvalue(),
+                    "[loop] task output: task one\n"
+                    "[loop] hello\n"
+                    "[loop] session: status",
+                )
             output = captured.getvalue()
         self.assertIn("[loop] task output: task one\n", output)
         self.assertIn("[loop] hello\n", output)
+        self.assertEqual(output.count("[loop] task output: task one"), 1)
         self.assertEqual(output.count("[loop] session: status"), 1)
+
+    def test_session_status_update_flushes_new_output_only(self):
+        with (
+            redirect_stdout(io.StringIO()) as captured,
+            patch.object(display, "session_status", return_value="status"),
+            patch.object(display, "color_enabled", return_value=False),
+        ):
+            with display.task_output("task one", 0):
+                display.log("first")
+                display.log_session_status()
+                display.log("second")
+                display.log_session_status()
+                display.log("third")
+            output = captured.getvalue()
+        self.assertEqual(output.count("[loop] task output: task one"), 3)
+        self.assertLess(output.index("[loop] first"), output.index("[loop] second"))
+        self.assertLess(output.index("[loop] second"), output.index("[loop] third"))
+        self.assertEqual(output.count("[loop] session: status"), 2)
+
+    def test_session_status_update_flushes_all_active_task_outputs(self):
+        with (
+            redirect_stdout(io.StringIO()) as captured,
+            patch.object(display, "session_status", return_value="status"),
+            patch.object(display, "color_enabled", return_value=False),
+        ):
+            with display.task_output("task one", 0):
+                display.log("from one")
+                with display.task_output("task two", 1):
+                    display.log("from two")
+                    display.log_session_status()
+            output = captured.getvalue()
+        self.assertIn("[loop] task output: task one\n[loop] from one\n", output)
+        self.assertIn("[loop] task output: task two\n[loop] from two\n", output)
+        self.assertIn("[loop] session: status", output)
 
 
 if __name__ == "__main__":
