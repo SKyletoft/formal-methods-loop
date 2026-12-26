@@ -24,7 +24,8 @@ _CURRENT_STAGE = contextvars.ContextVar("task_stage", default=None)
 _OUTPUT_LOCK = threading.RLock()
 SESSION_STARTED = time.monotonic()
 SESSION_PASSES = 0
-SESSION_REJECTS = 0
+SESSION_REJECTS_RETRY = 0
+SESSION_REJECTS_ABORTED = 0
 STAGE_ORDER = (
     "triage",
     "plan",
@@ -126,11 +127,13 @@ def log(message):
 
 
 def reset_session_stats():
-    global SESSION_STARTED, SESSION_PASSES, SESSION_REJECTS, RUNNING_TASKS
+    global SESSION_STARTED, SESSION_PASSES, RUNNING_TASKS
+    global SESSION_REJECTS_RETRY, SESSION_REJECTS_ABORTED
     clear_status()
     SESSION_STARTED = time.monotonic()
     SESSION_PASSES = 0
-    SESSION_REJECTS = 0
+    SESSION_REJECTS_RETRY = 0
+    SESSION_REJECTS_ABORTED = 0
     RUNNING_TASKS = 0
     for stage in STAGE_COUNTS:
         STAGE_COUNTS[stage] = 0
@@ -167,9 +170,12 @@ def record_pass():
     SESSION_PASSES += 1
 
 
-def record_reject():
-    global SESSION_REJECTS
-    SESSION_REJECTS += 1
+def record_reject(retry):
+    global SESSION_REJECTS_RETRY, SESSION_REJECTS_ABORTED
+    if retry:
+        SESSION_REJECTS_RETRY += 1
+    else:
+        SESSION_REJECTS_ABORTED += 1
 
 
 def session_status():
@@ -181,7 +187,8 @@ def session_status():
         f"time={timestamp}",
         f"elapsed={hours}:{minutes:02d}:{seconds:02d}",
         f"pass={SESSION_PASSES}",
-        f"reject={SESSION_REJECTS}",
+        f"reject_retry={SESSION_REJECTS_RETRY}",
+        f"reject_aborted={SESSION_REJECTS_ABORTED}",
         f"running={RUNNING_TASKS}",
     ]
     for stage in STAGE_ORDER:

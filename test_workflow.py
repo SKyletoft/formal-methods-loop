@@ -464,7 +464,8 @@ class SessionStatsTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(await workflow.plan_task("task", Path("/tmp")), "plan")
         self.assertEqual(plan.call_count, 4)
         self.assertEqual(display.SESSION_PASSES, 1)
-        self.assertEqual(display.SESSION_REJECTS, 1)
+        self.assertEqual(display.SESSION_REJECTS_RETRY, 1)
+        self.assertEqual(display.SESSION_REJECTS_ABORTED, 0)
 
     async def test_review_decisions_update_pass_and_reject_counts(self):
         display.reset_session_stats()
@@ -482,7 +483,45 @@ class SessionStatsTests(unittest.IsolatedAsyncioTestCase):
                     "exec prompt", "review prompt", "accept?",
                 )
         self.assertEqual(display.SESSION_PASSES, 1)
-        self.assertEqual(display.SESSION_REJECTS, 1)
+        self.assertEqual(display.SESSION_REJECTS_RETRY, 1)
+        self.assertEqual(display.SESSION_REJECTS_ABORTED, 0)
+
+    async def test_exhausted_plan_rejections_count_as_aborted(self):
+        display.reset_session_stats()
+        with (
+            patch.object(
+                workflow,
+                "maki_plan",
+                side_effect=["plan", "no", "plan", "no", "plan", "no"],
+            ),
+            redirect_stdout(io.StringIO()),
+        ):
+            with self.assertRaises(TaskRejected):
+                await workflow.plan_task("task", Path("/tmp"))
+        self.assertEqual(display.SESSION_PASSES, 0)
+        self.assertEqual(display.SESSION_REJECTS_RETRY, 2)
+        self.assertEqual(display.SESSION_REJECTS_ABORTED, 1)
+
+    async def test_exhausted_static_check_rejections_count_as_aborted(self):
+        display.reset_session_stats()
+        with tempfile.TemporaryDirectory() as directory:
+            with (
+                patch.object(
+                    workflow, "maki_execute", side_effect=["done", "done", "done"]
+                ),
+                patch.object(
+                    workflow, "static_check_violations", return_value=[["bad"]]
+                ),
+                redirect_stdout(io.StringIO()),
+            ):
+                with self.assertRaises(TaskRejected):
+                    await workflow.execute_and_review(
+                        "task", "plan", Path(directory), "implementation",
+                        "exec prompt", "review prompt", "accept?",
+                    )
+        self.assertEqual(display.SESSION_PASSES, 0)
+        self.assertEqual(display.SESSION_REJECTS_RETRY, 2)
+        self.assertEqual(display.SESSION_REJECTS_ABORTED, 1)
 
 
 class RunTaskTests(unittest.IsolatedAsyncioTestCase):

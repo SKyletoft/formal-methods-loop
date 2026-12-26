@@ -32,12 +32,15 @@ class SessionStatsTests(unittest.TestCase):
             mock_time.monotonic.return_value = 161.0
             display.record_pass()
             display.record_pass()
-            display.record_reject()
+            display.record_reject(retry=True)
+            display.record_reject(retry=False)
             status = display.session_status()
         self.assertRegex(status, r"^time=\d{2}:\d{2}:\d{2} ")
         self.assertIn("elapsed=0:01:01", status)
         self.assertIn("pass=2", status)
-        self.assertIn("reject=1", status)
+        self.assertIn("reject_retry=1", status)
+        self.assertIn("reject_aborted=1", status)
+        self.assertNotIn("reject=", status)
         self.assertIn("running=0", status)
 
     def test_log_session_status_prints_without_newline_and_clears(self):

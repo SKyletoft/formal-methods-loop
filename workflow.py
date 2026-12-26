@@ -131,7 +131,7 @@ async def plan_task(task, worktree):
         if ok == "yes":
             record_pass()
             return candidate
-        record_reject()
+        record_reject(retry=attempt < MAX_ATTEMPTS)
         previous = candidate
         log(f"plan rejected ({attempt}/{MAX_ATTEMPTS})")
     raise TaskRejected(f"no plan accepted for task: {task}")
@@ -193,7 +193,7 @@ async def execute_and_review(
                 proof_spec_violations, worktree, changed
             )
             if violations:
-                record_reject()
+                record_reject(retry=attempt < MAX_ATTEMPTS)
                 feedback = prompts.PROOF_CHECK_FAILED.format(
                     violations="\n".join(f"- {violation}" for violation in violations)
                 )
@@ -203,7 +203,7 @@ async def execute_and_review(
             static_check_violations, worktree, expect_failing_tests
         )
         if violations:
-            record_reject()
+            record_reject(retry=attempt < MAX_ATTEMPTS)
             feedback = prompts.STATIC_CHECK_FAILED.format(
                 violations="\n".join(f"- {violation}" for violation in violations)
             )
@@ -224,7 +224,7 @@ async def execute_and_review(
         if verdict == "accept":
             record_pass()
             return
-        record_reject()
+        record_reject(retry=attempt < MAX_ATTEMPTS)
         feedback = prompts.REVIEW_FEEDBACK.format(review=review)
         log(f"{label}: rejected")
     raise TaskRejected(f"{label} not accepted for task: {task}")
