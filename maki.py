@@ -113,6 +113,7 @@ class Maki:
             state_dir = state_root / "maki"
             auth_dir = state_dir / "auth"
             auth_dir.mkdir(parents=True, mode=0o700)
+            (state_dir / "sessions").mkdir(mode=0o700)
             shutil.copyfile(auth, auth_dir / "openrouter.json")
             os.chmod(auth_dir / "openrouter.json", 0o600)
             self._auth_template = auth_dir / "openrouter.json"
@@ -139,6 +140,10 @@ class Maki:
         shutil.copyfile(self._auth_template, auth_dir / "openrouter.json")
         os.chmod(auth_dir / "openrouter.json", 0o600)
         (state_dir / "thinking").write_text(thinking, encoding="utf-8")
+        (state_dir / "sessions").symlink_to(
+            Path(self.env["XDG_STATE_HOME"]) / "maki" / "sessions",
+            target_is_directory=True,
+        )
         env = dict(self.env)
         env["XDG_STATE_HOME"] = str(state_root)
         self._thinking_envs[thinking] = env
@@ -153,26 +158,37 @@ class Maki:
 MAKI = None
 
 
-def _maki_invocation(prompt, profile):
+def _session_args(session_id, resume):
+    if resume:
+        if not session_id:
+            raise ValueError("resume requires a session_id")
+        return ["--resume", session_id]
+    if session_id:
+        return ["--session-id", session_id]
+    return None
+
+
+def _maki_invocation(prompt, profile, session_id=None, resume=False):
     allowed = PROFILES[profile]
     cmd = [
         "maki", "--print", "--trust", "--no-plugins", "--exit-on-done",
-        "--session-id", str(uuid.uuid4()),
+    ]
+    cmd.extend(_session_args(session_id, resume) or ["--session-id", str(uuid.uuid4())])
+    cmd.extend([
         "--allowed-tools", ",".join(t for t in ALL_TOOLS if t in allowed),
         "--disallowed-tools", ",".join(t for t in ALL_TOOLS if t not in allowed),
-    ]
+    ])
     if MAKI.model:
         cmd.extend(["--model", MAKI.model])
     cmd.extend(["--", prompt])
     return cmd
 
 
-def _claude_invocation(prompt, profile, thinking=None):
+def _claude_invocation(prompt, profile, thinking=None, session_id=None, resume=False):
     spec = claude_model_spec(MAKI.model)
     tools = CLAUDE_PROFILES[profile]
-    cmd = [
-        "claude", "-p", "--output-format", "text", "--no-session-persistence",
-    ]
+    cmd = ["claude", "-p", "--output-format", "text"]
+    cmd.extend(_session_args(session_id, resume) or ["--no-session-persistence"])
     if spec:
         cmd.extend(["--model", spec])
     cmd.extend(["--tools", ",".join(tools)])
@@ -199,14 +215,17 @@ def _log_call(cmd, profile, prompt):
     log_prompt(profile, prompt)
 
 
-def _prepare_call(prompt, profile, thinking=None):
+def _prepare_call(prompt, profile, thinking=None, session_id=None, resume=False):
     if MAKI is None:
         fail("maki runtime is not initialized")
     if claude_model_spec(MAKI.model) is not None:
-        cmd, env = _claude_invocation(prompt, profile, thinking)
+        cmd, env = _claude_invocation(
+            prompt, profile, thinking, session_id=session_id, resume=resume
+        )
         backend = "claude"
     else:
-        cmd, env = _maki_invocation(prompt, profile), MAKI.env_for_thinking(thinking)
+        cmd = _maki_invocation(prompt, profile, session_id=session_id, resume=resume)
+        env = MAKI.env_for_thinking(thinking)
         backend = "maki"
     _log_call(cmd, profile, prompt)
     return cmd, env, backend
@@ -232,28 +251,40 @@ async def _run_call_async(cmd, env, backend, cwd):
     return result.stdout.strip()
 
 
-def call_maki(prompt, profile, cwd=ROOT, thinking=None):
-    cmd, env, backend = _prepare_call(prompt, profile, thinking)
+def call_maki(prompt, profile, cwd=ROOT, thinking=None, session_id=None, resume=False):
+    cmd, env, backend = _prepare_call(
+        prompt, profile, thinking, session_id=session_id, resume=resume
+    )
     return _run_call(cmd, env, backend, cwd)
 
 
-async def call_maki_async(prompt, profile, cwd=ROOT, thinking=None):
-    cmd, env, backend = _prepare_call(prompt, profile, thinking)
+async def call_maki_async(
+    prompt, profile, cwd=ROOT, thinking=None, session_id=None, resume=False
+):
+    cmd, env, backend = _prepare_call(
+        prompt, profile, thinking, session_id=session_id, resume=resume
+    )
     return await _run_call_async(cmd, env, backend, cwd)
 
 
-def call_claude(prompt, profile, cwd=ROOT, thinking=None):
+def call_claude(prompt, profile, cwd=ROOT, thinking=None, session_id=None, resume=False):
     if MAKI is None:
         fail("maki runtime is not initialized")
-    cmd, env = _claude_invocation(prompt, profile, thinking)
+    cmd, env = _claude_invocation(
+        prompt, profile, thinking, session_id=session_id, resume=resume
+    )
     _log_call(cmd, profile, prompt)
     return _run_call(cmd, env, "claude", cwd)
 
 
-async def call_claude_async(prompt, profile, cwd=ROOT, thinking=None):
+async def call_claude_async(
+    prompt, profile, cwd=ROOT, thinking=None, session_id=None, resume=False
+):
     if MAKI is None:
         fail("maki runtime is not initialized")
-    cmd, env = _claude_invocation(prompt, profile, thinking)
+    cmd, env = _claude_invocation(
+        prompt, profile, thinking, session_id=session_id, resume=resume
+    )
     _log_call(cmd, profile, prompt)
     return await _run_call_async(cmd, env, "claude", cwd)
 
@@ -262,9 +293,13 @@ async def maki_plan(prompt, cwd=ROOT):
     return await call_maki_async(prompt, "plan", cwd)
 
 
-async def maki_execute(prompt, cwd=ROOT, thinking=None):
-    return await call_maki_async(prompt, "exec", cwd, thinking=thinking)
+async def maki_execute(prompt, cwd=ROOT, thinking=None, session_id=None, resume=False):
+    return await call_maki_async(
+        prompt, "exec", cwd, thinking=thinking, session_id=session_id, resume=resume
+    )
 
 
-async def maki_check(prompt, cwd=ROOT):
-    return await call_maki_async(prompt, "check", cwd)
+async def maki_check(prompt, cwd=ROOT, session_id=None, resume=False):
+    return await call_maki_async(
+        prompt, "check", cwd, session_id=session_id, resume=resume
+    )

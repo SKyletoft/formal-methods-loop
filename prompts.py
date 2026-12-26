@@ -46,12 +46,12 @@ TRIAGE_SPLIT_REVISE = (
 
 # Execute/review loop (execute_and_review).
 PROOF_CHECK_FAILED = (
-    "\nProof check failed: every proof must prove something against the "
+    "Proof check failed: every proof must prove something against the "
     "spec; definitions that mention nothing from the spec are only allowed "
     "as helpers used by such proofs. Fix or remove:\n{violations}"
 )
 STATIC_CHECK_FAILED = (
-    "\nStatic checks failed; fix these failures before replying done:\n"
+    "Static checks failed; fix these failures before replying done:\n"
     "{violations}"
 )
 REVIEW_RULE = (
@@ -60,7 +60,10 @@ REVIEW_RULE = (
     "or continue any work the plan describes. Read the existing worktree "
     "as-is and report your review only."
 )
-REVIEW_FEEDBACK = "\nPrevious review feedback:\n{review}"
+REVIEW_FEEDBACK = (
+    "The reviewer rejected your previous attempt. Address this review "
+    "feedback before replying done:\n{review}"
+)
 DECISION_REVISE = (
     "\n\nYour previous response was not clear: {previous}\nReply only with "
     "'{accept}' or '{reject}'."

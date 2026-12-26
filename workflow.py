@@ -2,6 +2,7 @@ import asyncio
 import re
 import sys
 import threading
+import uuid
 from contextlib import asynccontextmanager, suppress
 
 import prompts
@@ -172,15 +173,18 @@ async def execute_and_review(
     expect_failing_tests=False,
     first_attempt_thinking=None,
 ):
+    session_id = str(uuid.uuid4())
     feedback = ""
     for attempt in range(1, MAX_ATTEMPTS + 1):
         log(f"{label}: attempt {attempt}/{MAX_ATTEMPTS}")
+        prompt = execute_prompt if attempt == 1 else feedback
+        session = {"session_id": session_id, "resume": attempt > 1}
         if attempt == 1 and first_attempt_thinking is not None:
             output = await maki_execute(
-                execute_prompt + feedback, worktree, thinking=first_attempt_thinking
+                prompt, worktree, thinking=first_attempt_thinking, **session
             )
         else:
-            output = await maki_execute(execute_prompt + feedback, worktree)
+            output = await maki_execute(prompt, worktree, **session)
         if output.upper().startswith("SPEC_FIX"):
             raise SpecFix(output)
         if check_proofs:

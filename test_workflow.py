@@ -302,6 +302,13 @@ class ExecuteAndReviewTests(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual(execute.call_count, 2)
         self.assertIn("proves nothing against the spec", execute.call_args_list[1].args[0])
+        self.assertNotIn("exec prompt", execute.call_args_list[1].args[0])
+        self.assertFalse(execute.call_args_list[0].kwargs["resume"])
+        self.assertTrue(execute.call_args_list[1].kwargs["resume"])
+        self.assertEqual(
+            execute.call_args_list[0].kwargs["session_id"],
+            execute.call_args_list[1].kwargs["session_id"],
+        )
         self.assertEqual(check.call_count, 2)
 
     async def test_first_attempt_thinking_override_is_dropped_after_rejection(self):
@@ -358,9 +365,45 @@ class ExecuteAndReviewTests(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual(execute.call_count, 2)
         self.assertIn("cargo clippy failed", execute.call_args_list[1].args[0])
+        self.assertFalse(execute.call_args_list[0].kwargs["resume"])
+        self.assertTrue(execute.call_args_list[1].kwargs["resume"])
+        self.assertEqual(
+            execute.call_args_list[0].kwargs["session_id"],
+            execute.call_args_list[1].kwargs["session_id"],
+        )
         self.assertFalse(static_checks.call_args_list[0].args[1])
         self.assertEqual(check.call_count, 2)
         self.assertEqual(snapshot.call_count, 1)
+
+    async def test_review_rejection_continues_session_with_reviewer_message(self):
+        with tempfile.TemporaryDirectory() as directory:
+            worktree = Path(directory)
+            with (
+                patch.object(workflow, "maki_execute", side_effect=["done", "done"]) as execute,
+                patch.object(workflow, "static_check_violations", return_value=[]),
+                patch.object(workflow, "snapshot_worktree", return_value=("", {})),
+                patch.object(workflow, "ensure_worktree_unchanged"),
+                patch.object(
+                    workflow,
+                    "maki_check",
+                    side_effect=["tests miss edge case", "reject", "fixed", "accept"],
+                ),
+                redirect_stdout(io.StringIO()),
+            ):
+                await workflow.execute_and_review(
+                    "task", "plan", worktree, "implementation",
+                    "exec prompt", "review prompt", "accept?",
+                )
+
+        self.assertEqual(execute.call_count, 2)
+        first, second = execute.call_args_list
+        self.assertFalse(first.kwargs["resume"])
+        self.assertTrue(second.kwargs["resume"])
+        self.assertEqual(first.kwargs["session_id"], second.kwargs["session_id"])
+        self.assertTrue(first.kwargs["session_id"])
+        self.assertIn("tests miss edge case", second.args[0])
+        self.assertIn("reviewer rejected", second.args[0])
+        self.assertNotIn("exec prompt", second.args[0])
 
     async def test_reprompts_reviewer_on_unclear_verdict(self):
         with tempfile.TemporaryDirectory() as directory:

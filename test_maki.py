@@ -27,7 +27,7 @@ def make_state(directory, api_key="from-maki", model=None, thinking=None, auth=T
 
 def call_runtime(
     model="claude/opus", thinking=None, profile="exec", stdout="  result  \n",
-    call_thinking=None,
+    call_thinking=None, session_id=None, resume=False,
 ):
     with tempfile.TemporaryDirectory() as directory:
         make_state(directory, model=model)
@@ -45,7 +45,10 @@ def call_runtime(
                      patch.object(maki, "run", return_value=completed) as run, \
                      patch.object(maki, "log_prompt"), \
                      redirect_stdout(io.StringIO()):
-                    output = maki.call_maki("do the task", profile, thinking=call_thinking)
+                    output = maki.call_maki(
+                        "do the task", profile, thinking=call_thinking,
+                        session_id=session_id, resume=resume,
+                    )
                 return output, run.call_args, runtime
 
 
@@ -160,6 +163,21 @@ class ClaudeCallTests(unittest.TestCase):
         env = call.kwargs["env"]
         self.assertIsNot(env, runtime.env)
 
+    def test_claude_uses_chosen_session_and_resumes_it(self):
+        _, call, _ = call_runtime(model="claude/opus", session_id="session-1")
+        cmd = call.args[0]
+        self.assertEqual(cmd[cmd.index("--session-id") + 1], "session-1")
+        self.assertNotIn("--resume", cmd)
+        self.assertNotIn("--no-session-persistence", cmd)
+
+        _, call, _ = call_runtime(
+            model="claude/opus", session_id="session-1", resume=True
+        )
+        cmd = call.args[0]
+        self.assertEqual(cmd[cmd.index("--resume") + 1], "session-1")
+        self.assertNotIn("--session-id", cmd)
+        self.assertNotIn("--no-session-persistence", cmd)
+
     def test_profile_tool_mappings(self):
         expected = {
             "plan": ["Read", "Grep", "Glob"],
@@ -223,6 +241,19 @@ class ClaudeCallTests(unittest.TestCase):
         self.assertTrue(
             Path(runtime.env["XDG_STATE_HOME"]).parent.name.startswith("fmloop-maki-")
         )
+
+    def test_maki_uses_chosen_session_and_resumes_it(self):
+        _, call, _ = call_runtime(model="openrouter/saved-model", session_id="session-1")
+        cmd = call.args[0]
+        self.assertEqual(cmd[cmd.index("--session-id") + 1], "session-1")
+        self.assertNotIn("--resume", cmd)
+
+        _, call, _ = call_runtime(
+            model="openrouter/saved-model", session_id="session-1", resume=True
+        )
+        cmd = call.args[0]
+        self.assertEqual(cmd[cmd.index("--resume") + 1], "session-1")
+        self.assertNotIn("--session-id", cmd)
 
     def test_prints_session_status_after_call(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -290,6 +321,10 @@ class ThinkingOverrideTests(unittest.TestCase):
                             / "openrouter.json"
                         ).is_file()
                     )
+                    primary_sessions = Path(default_env["XDG_STATE_HOME"]) / "maki" / "sessions"
+                    override_sessions = Path(override["XDG_STATE_HOME"]) / "maki" / "sessions"
+                    self.assertTrue(override_sessions.is_symlink())
+                    self.assertEqual(override_sessions.resolve(), primary_sessions.resolve())
                     self.assertIs(runtime.env_for_thinking("low"), override)
                     self.assertIs(runtime.env_for_thinking(None), default_env)
                     self.assertIs(runtime.env_for_thinking("high"), default_env)
@@ -338,6 +373,28 @@ class AsyncCallTests(unittest.IsolatedAsyncioTestCase):
                         call.return_value = "result"
                         self.assertEqual(await maki.maki_plan("prompt"), "result")
                     call.assert_awaited_once_with("prompt", "plan", maki.ROOT)
+
+    async def test_maki_execute_forwards_session_arguments(self):
+        with tempfile.TemporaryDirectory() as directory:
+            make_state(directory, model="openrouter/saved-model")
+            with patch.dict(os.environ, {"XDG_STATE_HOME": directory}):
+                with maki.Maki() as runtime:
+                    with (
+                        patch.object(maki, "MAKI", runtime),
+                        patch.object(maki, "call_maki_async") as call,
+                        redirect_stdout(io.StringIO()),
+                    ):
+                        call.return_value = "result"
+                        self.assertEqual(
+                            await maki.maki_execute(
+                                "prompt", session_id="sid", resume=True, thinking="low"
+                            ),
+                            "result",
+                        )
+                    call.assert_awaited_once_with(
+                        "prompt", "exec", maki.ROOT, thinking="low",
+                        session_id="sid", resume=True,
+                    )
 
 
 if __name__ == "__main__":
