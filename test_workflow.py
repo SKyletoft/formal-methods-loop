@@ -13,7 +13,7 @@ import gitops
 import maki
 import tasks
 import workflow
-from errors import SpecFix, TaskFailure, TaskRejected
+from errors import ConnectionFailure, SpecFix, TaskFailure, TaskRejected
 
 
 class TriageTests(unittest.IsolatedAsyncioTestCase):
@@ -1093,6 +1093,97 @@ class FailureHandlingTests(unittest.TestCase):
         ):
             workflow.run_loop(max_parallel=1)
         self.assertEqual(idle.call_count, 2)
+
+
+class ConnectionIssueTests(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        workflow.reset_stop()
+
+    def tearDown(self):
+        workflow.reset_stop()
+
+    async def test_idle_connection_failure_exits_without_retrying(self):
+        captured = io.StringIO()
+        with (
+            patch.object(workflow, "current_branch", return_value="master"),
+            patch.object(workflow, "load_todo", return_value=(deque(), [])),
+            patch.object(tasks, "save_todo"),
+            patch.object(tasks, "commit_todo"),
+            patch.object(
+                workflow,
+                "idle_tasks",
+                side_effect=TaskFailure("error: connection refused"),
+            ) as idle,
+            redirect_stdout(captured),
+        ):
+            await workflow.run_loop_async(max_parallel=1)
+        self.assertEqual(idle.call_count, 1)
+        self.assertIn("exit requested; stopping", captured.getvalue())
+
+    async def test_builtin_connection_error_in_task_requests_stop(self):
+        todo = deque(["task"])
+        done = []
+        with (
+            patch.object(workflow, "current_branch", return_value="master"),
+            patch.object(workflow, "load_todo", return_value=(todo, done)),
+            patch.object(tasks, "save_todo"),
+            patch.object(tasks, "commit_todo"),
+            patch.object(workflow, "check_base_branch"),
+            patch.object(
+                workflow,
+                "run_task",
+                side_effect=ConnectionRefusedError("refused"),
+            ),
+            patch.object(workflow, "revert_task_worktree") as revert,
+            patch.object(workflow, "idle_tasks", return_value=[]),
+            redirect_stdout(io.StringIO()),
+        ):
+            await workflow.run_loop_async(max_parallel=1)
+        self.assertTrue(workflow.stop_requested())
+        revert.assert_called_once_with("task", "master")
+        self.assertEqual(list(todo), ["task"])
+
+    async def test_connection_failure_waits_for_running_tasks_before_exiting(self):
+        todo = deque(["bad", "good"])
+        done = []
+        good_started = asyncio.Event()
+        release = asyncio.Event()
+
+        async def fake_run_task(task, *args):
+            if task == "bad":
+                await good_started.wait()
+                raise ConnectionFailure("upstream failed")
+            good_started.set()
+            await release.wait()
+            done.append(task)
+            return True
+
+        with (
+            patch.object(workflow, "current_branch", return_value="master"),
+            patch.object(workflow, "load_todo", return_value=(todo, done)),
+            patch.object(tasks, "save_todo"),
+            patch.object(tasks, "commit_todo"),
+            patch.object(workflow, "check_base_branch"),
+            patch.object(workflow, "run_task", side_effect=fake_run_task),
+            patch.object(workflow, "revert_task_worktree"),
+            patch.object(workflow, "idle_tasks", return_value=[]),
+            redirect_stdout(io.StringIO()),
+        ):
+            loop_task = asyncio.create_task(
+                workflow.run_loop_async(max_parallel=2)
+            )
+            await good_started.wait()
+            for _ in range(100):
+                if workflow.stop_requested():
+                    break
+                await asyncio.sleep(0.005)
+            self.assertTrue(workflow.stop_requested())
+            self.assertFalse(loop_task.done())
+            release.set()
+            await loop_task
+
+        self.assertEqual(done, ["good"])
+        self.assertEqual(list(todo), ["bad"])
 
 
 class ParallelTests(unittest.IsolatedAsyncioTestCase):

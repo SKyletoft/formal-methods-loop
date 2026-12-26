@@ -9,7 +9,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 import maki
-from errors import TaskFailure
+from errors import ConnectionFailure, TaskFailure
 
 
 def make_state(directory, api_key="from-maki", model=None, thinking=None, auth=True):
@@ -348,6 +348,55 @@ class ClaudeCallTests(unittest.TestCase):
                         with self.assertRaises(TaskFailure) as caught:
                             maki.call_maki("do the task", "exec")
                         self.assertIn("maki", str(caught.exception))
+
+
+class ConnectionOutputTests(unittest.TestCase):
+    def test_maki_json_error_output_raises_connection_failure(self):
+        with self.assertRaises(ConnectionFailure) as caught:
+            call_runtime(
+                model="openrouter/base",
+                stdout='{"type":"error","error":{"message":"upstream failed"}}\n',
+            )
+        self.assertIn("upstream failed", str(caught.exception))
+
+    def test_maki_failed_call_with_json_error_is_connection_failure(self):
+        with tempfile.TemporaryDirectory() as directory:
+            make_state(directory, model="openrouter/base")
+            with patch.dict(os.environ, {"XDG_STATE_HOME": directory}):
+                with maki.Maki() as runtime:
+                    error = TaskFailure(
+                        'maki failed in /tmp:\n'
+                        '{"type":"error","error":{"message":"upstream failed"}}'
+                    )
+                    with (
+                        patch.object(maki, "MAKI", runtime),
+                        patch.object(maki, "run", side_effect=error),
+                        patch.object(maki, "log_prompt"),
+                        redirect_stdout(io.StringIO()),
+                    ):
+                        with self.assertRaises(ConnectionFailure):
+                            maki.call_maki("do the task", "exec")
+
+    def test_maki_json_connection_message_raises_connection_failure(self):
+        with self.assertRaises(ConnectionFailure):
+            call_runtime(
+                model="openrouter/base",
+                stdout='{"message":"connection refused"}\n',
+            )
+
+    def test_plain_output_mentioning_connection_is_not_an_error(self):
+        output, _, _ = call_runtime(
+            model="openrouter/base",
+            stdout="Plan the connection error handling.\n",
+        )
+        self.assertEqual(output, "Plan the connection error handling.")
+
+    def test_json_reply_without_error_fields_is_not_an_error(self):
+        output, _, _ = call_runtime(
+            model="openrouter/base",
+            stdout='[{"title":"add feature"}]\n',
+        )
+        self.assertEqual(output, '[{"title":"add feature"}]')
 
 
 class StageModelTests(unittest.TestCase):

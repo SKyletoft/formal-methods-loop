@@ -8,7 +8,7 @@ from pathlib import Path
 
 from config import ROOT
 from display import command_line, fail, log, log_prompt, log_session_status
-from errors import TaskFailure
+from errors import ConnectionFailure, TaskFailure, is_connection_error
 from gitops import model_trailer, run, run_async
 
 ALL_TOOLS = (
@@ -335,14 +335,85 @@ def _prepare_call(
     return cmd, env, backend
 
 
+def _json_error(data):
+    if isinstance(data, dict):
+        if (
+            data.get("error")
+            or data.get("is_error")
+            or data.get("success") is False
+            or data.get("ok") is False
+        ):
+            return True
+        if "error" in str(data.get("type", "")).lower():
+            return True
+        status = data.get("status", data.get("code"))
+        if isinstance(status, int) and status >= 400:
+            return True
+        if isinstance(status, str):
+            if status.isdigit() and int(status) >= 400:
+                return True
+            if status.lower() in {"error", "failed", "failure"}:
+                return True
+        return any(_json_error(value) for value in data.values())
+    if isinstance(data, list):
+        return any(_json_error(value) for value in data)
+    return False
+
+
+def _json_connection_issue(text):
+    if not text or text[0] not in "{[\"":
+        return False
+    try:
+        data = json.loads(text)
+        snippet = text
+    except (json.JSONDecodeError, ValueError):
+        try:
+            data, end = json.JSONDecoder().raw_decode(text)
+        except (json.JSONDecodeError, ValueError):
+            return False
+        snippet = text[:end]
+    if isinstance(data, str):
+        return is_connection_error(data)
+    return is_connection_error(snippet) or _json_error(data)
+
+
+def _connection_issue_in_text(text):
+    stripped = text.strip()
+    if _json_connection_issue(stripped):
+        return True
+    decoder = json.JSONDecoder()
+    for index, char in enumerate(stripped):
+        if char not in "{[":
+            continue
+        try:
+            data, end = decoder.raw_decode(stripped[index:])
+        except (json.JSONDecodeError, ValueError):
+            continue
+        snippet = stripped[index:index + end]
+        if is_connection_error(snippet) or _json_error(data):
+            return True
+    return False
+
+
+def _check_output(result, backend):
+    output = result.stdout.strip()
+    if _json_connection_issue(output):
+        raise ConnectionFailure(f"{backend} reported a connection issue: {output}")
+    return output
+
+
 def _run_call(cmd, env, backend, cwd):
     try:
         result = run(cmd, cwd=cwd, env=env, log_cmd=False)
     except FileNotFoundError as error:
         raise TaskFailure(f"could not run {backend}: {error}")
+    except TaskFailure as error:
+        if _connection_issue_in_text(str(error)) or is_connection_error(error):
+            raise ConnectionFailure(str(error)) from error
+        raise
     finally:
         log_session_status()
-    return result.stdout.strip()
+    return _check_output(result, backend)
 
 
 async def _run_call_async(cmd, env, backend, cwd):
@@ -350,9 +421,13 @@ async def _run_call_async(cmd, env, backend, cwd):
         result = await run_async(cmd, cwd=cwd, env=env, log_cmd=False)
     except FileNotFoundError as error:
         raise TaskFailure(f"could not run {backend}: {error}")
+    except TaskFailure as error:
+        if _connection_issue_in_text(str(error)) or is_connection_error(error):
+            raise ConnectionFailure(str(error)) from error
+        raise
     finally:
         log_session_status()
-    return result.stdout.strip()
+    return _check_output(result, backend)
 
 
 def call_maki(

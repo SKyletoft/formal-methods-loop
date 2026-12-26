@@ -22,7 +22,7 @@ from display import (
     task_output,
     task_stage,
 )
-from errors import SpecFix, TaskFailure, TaskRejected
+from errors import SpecFix, TaskFailure, TaskRejected, is_connection_error
 from gitops import (
     cargo_docs,
     cargo_manifest,
@@ -51,6 +51,7 @@ from tasks import (
 )
 
 _STOP_REQUESTED = False
+_STOP_MESSAGE = None
 STATUS_INTERVAL = 1.0
 
 
@@ -64,17 +65,24 @@ async def _locked(lock):
 
 
 def reset_stop():
-    global _STOP_REQUESTED
+    global _STOP_REQUESTED, _STOP_MESSAGE
     _STOP_REQUESTED = False
+    _STOP_MESSAGE = None
 
 
-def request_stop():
-    global _STOP_REQUESTED
+def request_stop(message=None):
+    global _STOP_REQUESTED, _STOP_MESSAGE
     _STOP_REQUESTED = True
+    if message and _STOP_MESSAGE is None:
+        _STOP_MESSAGE = message
 
 
 def stop_requested():
     return _STOP_REQUESTED
+
+
+def stop_message():
+    return _STOP_MESSAGE
 
 
 def start_stdin_watcher(stream=None, on_eof=None):
@@ -450,8 +458,13 @@ async def _run_job(task, base_branch, todo, seen, done, state_lock, color_index)
     with task_output(task, color_index), running_task():
         try:
             completed = await run_task(task, base_branch, todo, seen, done, state_lock)
-        except TaskFailure as error:
+        except (TaskFailure, ConnectionError) as error:
             log(f"task failed: {error}")
+            if is_connection_error(error):
+                request_stop(
+                    f"connection issue: {error}; "
+                    "exit requested; stopping after current tasks"
+                )
             rejected = isinstance(error, TaskRejected)
             if rejected:
                 log("reverting worktree and splitting task into smaller tasks")
@@ -463,7 +476,12 @@ async def _run_job(task, base_branch, todo, seen, done, state_lock, color_index)
                 if rejected:
                     try:
                         children = await triage_task(mark_for_split(task))
-                    except TaskFailure as split_error:
+                    except (TaskFailure, ConnectionError) as split_error:
+                        if is_connection_error(split_error):
+                            request_stop(
+                                f"connection issue: {split_error}; "
+                                "exit requested; stopping after current tasks"
+                            )
                         log(f"could not split task: {split_error}")
                         children = []
                     async with state_lock:
@@ -509,11 +527,11 @@ async def run_loop_async(watch_input=False, max_parallel=DEFAULT_JOBS):
     color_index = 0
     loop = asyncio.get_running_loop()
 
-    def mark_stopping(message="exit requested; stopping"):
+    def mark_stopping(message=None):
         nonlocal stopping
         if not stopping:
             stopping = True
-            log(message)
+            log(message or stop_message() or "exit requested; stopping")
 
     def notify_eof():
         with suppress(RuntimeError):
@@ -555,7 +573,13 @@ async def run_loop_async(watch_input=False, max_parallel=DEFAULT_JOBS):
                     try:
                         found = await idle_tasks()
                         break
-                    except TaskFailure as error:
+                    except (TaskFailure, ConnectionError) as error:
+                        if is_connection_error(error):
+                            request_stop(
+                                f"connection issue: {error}; exit requested; stopping"
+                            )
+                            mark_stopping()
+                            return
                         log(f"idle task scan failed, retrying: {error}")
                         if stop_requested():
                             mark_stopping()
