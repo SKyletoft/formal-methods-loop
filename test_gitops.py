@@ -59,6 +59,50 @@ class AsyncCommandTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("buffered output", output)
 
 
+class CargoDocsTests(unittest.TestCase):
+    def test_runs_cargo_doc_for_manifest(self):
+        with tempfile.TemporaryDirectory() as directory:
+            worktree = Path(directory)
+            (worktree / "Cargo.toml").touch()
+            completed = SimpleNamespace(returncode=0, stdout="", stderr="")
+            with (
+                patch.object(gitops, "cargo_manifest", return_value=worktree / "Cargo.toml"),
+                patch.object(gitops, "run", return_value=completed) as run,
+                redirect_stdout(io.StringIO()),
+            ):
+                gitops.cargo_docs(worktree)
+            self.assertEqual(
+                run.call_args.args[0],
+                ["nix", "develop", "--command", "cargo", "doc", "--manifest-path", "Cargo.toml"],
+            )
+            self.assertEqual(run.call_args.kwargs["cwd"], worktree)
+            self.assertFalse(run.call_args.kwargs["check"])
+
+    def test_skips_when_no_manifest(self):
+        with tempfile.TemporaryDirectory() as directory:
+            worktree = Path(directory)
+            with (
+                patch.object(gitops, "cargo_manifest", return_value=None),
+                patch.object(gitops, "run") as run,
+                redirect_stdout(io.StringIO()),
+            ):
+                gitops.cargo_docs(worktree)
+            run.assert_not_called()
+
+    def test_failure_is_logged_not_fatal(self):
+        with tempfile.TemporaryDirectory() as directory:
+            worktree = Path(directory)
+            (worktree / "Cargo.toml").touch()
+            failed = SimpleNamespace(returncode=101, stdout="", stderr="boom")
+            with (
+                patch.object(gitops, "cargo_manifest", return_value=worktree / "Cargo.toml"),
+                patch.object(gitops, "run", return_value=failed),
+                redirect_stdout(io.StringIO()) as captured,
+            ):
+                gitops.cargo_docs(worktree)
+            self.assertIn("cargo doc failed", captured.getvalue())
+
+
 class WorktreeSnapshotTests(unittest.TestCase):
     def test_review_creating_untracked_file_is_detected(self):
         with tempfile.TemporaryDirectory() as directory:

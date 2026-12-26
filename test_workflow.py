@@ -84,6 +84,7 @@ class LoopTests(unittest.TestCase):
             patch.object(workflow, "triage_task", side_effect=triage),
             patch.object(workflow, "maki_plan", return_value=""),
             patch.object(workflow, "ensure_worktree", return_value=(Path("/tmp"), "branch")),
+            patch.object(workflow, "cargo_docs"),
             patch.object(workflow, "plan_task", return_value="plan"),
             patch.object(workflow, "execute_and_review"),
             patch.object(workflow, "finalize", side_effect=finalize),
@@ -703,6 +704,7 @@ class RunTaskTests(unittest.IsolatedAsyncioTestCase):
             patch.object(workflow, "triage_task", side_effect=triage),
             patch.object(workflow, "maki_plan", side_effect=explore),
             patch.object(workflow, "ensure_worktree", return_value=(Path("/tmp"), "branch")),
+            patch.object(workflow, "cargo_docs"),
             patch.object(workflow, "plan_task", side_effect=plan),
             patch.object(workflow, "execute_and_review", side_effect=execute),
             patch.object(workflow, "finalize", side_effect=finalize),
@@ -726,6 +728,34 @@ class RunTaskTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(seen["explore_session"])
         self.assertEqual(seen["plan_exploration"], seen["explore_session"])
         self.assertEqual(seen["execute_explorations"], [seen["explore_session"]] * 2)
+
+    async def test_cargo_docs_run_before_exploration(self):
+        events = []
+
+        def docs(worktree):
+            events.append(("docs", worktree))
+
+        async def explore(prompt, cwd=None, session_id=None):
+            events.append(("explore", cwd))
+            return ""
+
+        with (
+            patch.object(workflow, "triage_task", return_value=None),
+            patch.object(workflow, "cargo_docs", side_effect=docs),
+            patch.object(workflow, "maki_plan", side_effect=explore),
+            patch.object(
+                workflow, "ensure_worktree", return_value=(Path("/tmp/worktree"), "branch")
+            ),
+            patch.object(workflow, "plan_task", return_value="plan"),
+            patch.object(workflow, "execute_and_review"),
+            patch.object(workflow, "finalize"),
+            redirect_stdout(io.StringIO()),
+        ):
+            await workflow.run_task("task", "master", deque(), set(), [])
+
+        self.assertEqual([name for name, _ in events], ["docs", "explore"])
+        self.assertEqual(events[0][1], Path("/tmp/worktree"))
+        self.assertEqual(events[1][1], Path("/tmp/worktree"))
 
     async def test_run_job_marks_task_as_running(self):
         statuses = []
@@ -767,6 +797,7 @@ class RunTaskTests(unittest.IsolatedAsyncioTestCase):
             patch.object(workflow, "triage_task", return_value=None),
             patch.object(workflow, "maki_plan", return_value=""),
             patch.object(workflow, "ensure_worktree", return_value=(Path("/tmp"), "branch")),
+            patch.object(workflow, "cargo_docs"),
             patch.object(workflow, "plan_task", return_value="plan"),
             patch.object(workflow, "execute_and_review") as execute,
             patch.object(workflow, "finalize"),
@@ -808,6 +839,7 @@ class StopTests(unittest.TestCase):
             patch.object(workflow, "triage_task", return_value=None),
             patch.object(workflow, "maki_plan", return_value=""),
             patch.object(workflow, "ensure_worktree", return_value=(Path("/tmp"), "branch")),
+            patch.object(workflow, "cargo_docs"),
             patch.object(workflow, "plan_task", return_value="plan"),
             patch.object(workflow, "execute_and_review"),
             patch.object(workflow, "finalize", side_effect=finalize),
@@ -843,6 +875,7 @@ class StopTests(unittest.TestCase):
             patch.object(workflow, "triage_task", side_effect=triage),
             patch.object(workflow, "maki_plan", return_value=""),
             patch.object(workflow, "ensure_worktree", return_value=(Path("/tmp"), "branch")),
+            patch.object(workflow, "cargo_docs"),
             patch.object(workflow, "plan_task", side_effect=reject),
             patch.object(workflow, "execute_and_review"),
             patch.object(workflow, "finalize") as finalize,
@@ -918,6 +951,7 @@ class FailureHandlingTests(unittest.TestCase):
             patch.object(workflow, "triage_task", return_value=None),
             patch.object(workflow, "maki_plan", return_value=""),
             patch.object(workflow, "ensure_worktree", return_value=(Path("/tmp"), "branch")),
+            patch.object(workflow, "cargo_docs"),
             patch.object(workflow, "plan_task", side_effect=[TaskFailure("boom"), "plan"]),
             patch.object(workflow, "execute_and_review"),
             patch.object(workflow, "finalize", side_effect=finalize),
@@ -947,6 +981,7 @@ class FailureHandlingTests(unittest.TestCase):
             patch.object(workflow, "triage_task", return_value=None),
             patch.object(workflow, "maki_plan", return_value=""),
             patch.object(workflow, "ensure_worktree", return_value=(Path("/tmp"), "branch")),
+            patch.object(workflow, "cargo_docs"),
             patch.object(workflow, "plan_task", side_effect=[SpecFix("spec broken"), "plan"]),
             patch.object(workflow, "execute_and_review"),
             patch.object(workflow, "finalize", side_effect=finalize),
@@ -983,6 +1018,7 @@ class FailureHandlingTests(unittest.TestCase):
             patch.object(workflow, "triage_task", side_effect=triage),
             patch.object(workflow, "maki_plan", return_value=""),
             patch.object(workflow, "ensure_worktree", return_value=(Path("/tmp"), "branch")),
+            patch.object(workflow, "cargo_docs"),
             patch.object(
                 workflow, "plan_task", side_effect=[TaskRejected("rejected"), "plan", "plan"]
             ),

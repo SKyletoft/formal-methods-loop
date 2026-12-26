@@ -22,6 +22,7 @@ from display import (
 )
 from errors import SpecFix, TaskFailure, TaskRejected
 from gitops import (
+    cargo_docs,
     cargo_manifest,
     check_base_branch,
     co_author_trailer,
@@ -390,6 +391,7 @@ async def run_task(task, base_branch, todo, seen, done, lock=None):
     with task_stage("explore"):
         async with _locked(lock):
             worktree, branch = await asyncio.to_thread(ensure_worktree, task, base_branch)
+        await asyncio.to_thread(cargo_docs, worktree)
         await maki_plan(
             prompts.EXPLORE.format(task=task),
             cwd=worktree,

@@ -250,6 +250,21 @@ def cargo_manifest(worktree):
     return candidates[0] if candidates else None
 
 
+def cargo_docs(worktree):
+    manifest = cargo_manifest(worktree)
+    if manifest is None:
+        log(f"no Cargo.toml in {worktree}; skipping cargo doc")
+        return
+    rel = manifest.relative_to(worktree).as_posix()
+    result = run(
+        ["nix", "develop", "--command", "cargo", "doc", "--manifest-path", rel],
+        cwd=worktree,
+        check=False,
+    )
+    if result.returncode != 0:
+        log(f"cargo doc failed in {worktree}; continuing without generated docs")
+
+
 def model_trailer(model):
     name = model.rsplit("/", 1)[-1] if model else "default"
     email = f"maki@{name}"
