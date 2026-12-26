@@ -151,8 +151,8 @@ class ClaudeCallTests(unittest.TestCase):
             [
                 "claude", "-p", "--output-format", "text", "--no-session-persistence",
                 "--model", "opus",
-                "--tools", "Read,Bash,Grep,Glob",
-                "--allowedTools", "Read", "Bash", "Grep", "Glob",
+                "--tools", "Read,Bash,Grep,Glob,Agent,Skill",
+                "--allowedTools", "Read", "Bash", "Grep", "Glob", "Agent", "Skill",
                 "--disallowedTools", "mcp__*",
                 "--effort", "high",
                 "--", "do the task",
@@ -190,9 +190,9 @@ class ClaudeCallTests(unittest.TestCase):
 
     def test_profile_tool_mappings(self):
         expected = {
-            "plan": ["Read", "Grep", "Glob"],
-            "exec": ["Read", "Write", "Edit", "Bash", "Grep", "Glob"],
-            "check": ["Read", "Bash", "Grep", "Glob"],
+            "plan": ["Read", "Grep", "Glob", "Agent", "Skill"],
+            "exec": ["Read", "Write", "Edit", "Bash", "Grep", "Glob", "Agent", "Skill"],
+            "check": ["Read", "Bash", "Grep", "Glob", "Agent", "Skill"],
         }
         self.assertEqual(maki.CLAUDE_PROFILES, expected)
         for profile, tools in expected.items():

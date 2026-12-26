@@ -28,9 +28,9 @@ PROFILES = {
     },
 }
 CLAUDE_PROFILES = {
-    "plan": ["Read", "Grep", "Glob"],
-    "exec": ["Read", "Write", "Edit", "Bash", "Grep", "Glob"],
-    "check": ["Read", "Bash", "Grep", "Glob"],
+    "plan": ["Read", "Grep", "Glob", "Agent", "Skill"],
+    "exec": ["Read", "Write", "Edit", "Bash", "Grep", "Glob", "Agent", "Skill"],
+    "check": ["Read", "Bash", "Grep", "Glob", "Agent", "Skill"],
 }
 
 
