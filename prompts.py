@@ -18,6 +18,11 @@ PLAN_ACCEPT_STATE = (
     "{plan}\n\nDoes this plan answer every question needed to implement "
     "the following task?\n\n{task}\n\nReply only with 'yes' or 'no'."
 )
+PLAN_RETRY_STATE = (
+    "{previous}\n\nThis plan was rejected {attempts} times because it did "
+    "not answer every question needed to implement the following task:\n\n"
+    "{task}\n\nIs it worth giving it one more go? Reply only with 'yes' or 'no'."
+)
 
 # Triage stage (triage_task).
 _SPLIT_RULE = (
@@ -71,6 +76,11 @@ DECISION_REVISE = (
 REVIEW_STATE = (
     "Task:\n{task}\n\nPlan:\n{plan}\n\nReview:\n{review}\n\n{accept_question} "
     "Reply only with 'accept' or 'reject'."
+)
+RETRY_STATE = (
+    "Task:\n{task}\n\nPlan:\n{plan}\n\n"
+    "The {label} was rejected {attempts} times. Latest feedback:\n{feedback}\n\n"
+    "Is it worth giving it one more go? Reply only with 'yes' or 'no'."
 )
 
 # Idle task scan (idle_tasks).

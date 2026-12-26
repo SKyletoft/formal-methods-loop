@@ -486,32 +486,54 @@ class SessionStatsTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(display.SESSION_REJECTS_RETRY, 1)
         self.assertEqual(display.SESSION_REJECTS_ABORTED, 0)
 
-    async def test_exhausted_plan_rejections_count_as_aborted(self):
+    async def test_plan_exhausts_initial_attempts_then_asks_reviewer(self):
         display.reset_session_stats()
+        responses = ["plan", "no"] * workflow.MAX_ATTEMPTS + ["no"]
         with (
-            patch.object(
-                workflow,
-                "maki_plan",
-                side_effect=["plan", "no", "plan", "no", "plan", "no"],
-            ),
+            patch.object(workflow, "maki_plan", side_effect=responses) as plan,
             redirect_stdout(io.StringIO()),
         ):
             with self.assertRaises(TaskRejected):
                 await workflow.plan_task("task", Path("/tmp"))
+        self.assertEqual(plan.call_count, workflow.MAX_ATTEMPTS * 2 + 1)
+        self.assertIn("worth giving it one more go", plan.call_args_list[-1].args[0])
         self.assertEqual(display.SESSION_SUBMISSIONS_OK, 0)
-        self.assertEqual(display.SESSION_REJECTS_RETRY, 2)
+        self.assertEqual(display.SESSION_REJECTS_RETRY, workflow.MAX_ATTEMPTS - 1)
         self.assertEqual(display.SESSION_REJECTS_ABORTED, 1)
+
+    async def test_plan_reviewer_can_grant_extra_attempts(self):
+        display.reset_session_stats()
+        responses = ["plan", "no"] * workflow.MAX_ATTEMPTS + ["yes", "new plan", "yes"]
+        with (
+            patch.object(workflow, "maki_plan", side_effect=responses) as plan,
+            redirect_stdout(io.StringIO()),
+        ):
+            self.assertEqual(
+                await workflow.plan_task("task", Path("/tmp")), "new plan"
+            )
+        self.assertEqual(
+            plan.call_count, workflow.MAX_ATTEMPTS * 2 + 1 + 2
+        )
+        self.assertIn("worth giving it one more go", plan.call_args_list[-3].args[0])
+        self.assertEqual(display.SESSION_SUBMISSIONS_OK, 1)
+        self.assertEqual(
+            display.SESSION_REJECTS_RETRY, workflow.MAX_ATTEMPTS
+        )
+        self.assertEqual(display.SESSION_REJECTS_ABORTED, 0)
 
     async def test_exhausted_static_check_rejections_count_as_aborted(self):
         display.reset_session_stats()
         with tempfile.TemporaryDirectory() as directory:
             with (
                 patch.object(
-                    workflow, "maki_execute", side_effect=["done", "done", "done"]
-                ),
+                    workflow,
+                    "maki_execute",
+                    side_effect=["done"] * workflow.MAX_ATTEMPTS,
+                ) as execute,
                 patch.object(
                     workflow, "static_check_violations", return_value=[["bad"]]
                 ),
+                patch.object(workflow, "maki_check", side_effect=["no"]) as check,
                 redirect_stdout(io.StringIO()),
             ):
                 with self.assertRaises(TaskRejected):
@@ -519,8 +541,77 @@ class SessionStatsTests(unittest.IsolatedAsyncioTestCase):
                         "task", "plan", Path(directory), "implementation",
                         "exec prompt", "review prompt", "accept?",
                     )
+        self.assertEqual(execute.call_count, workflow.MAX_ATTEMPTS)
+        self.assertEqual(check.call_count, 1)
+        self.assertIn("worth giving it one more go", check.call_args.args[0])
         self.assertEqual(display.SESSION_SUBMISSIONS_OK, 0)
-        self.assertEqual(display.SESSION_REJECTS_RETRY, 2)
+        self.assertEqual(display.SESSION_REJECTS_RETRY, workflow.MAX_ATTEMPTS - 1)
+        self.assertEqual(display.SESSION_REJECTS_ABORTED, 1)
+
+    async def test_reviewer_can_grant_extra_attempts(self):
+        display.reset_session_stats()
+        with tempfile.TemporaryDirectory() as directory:
+            with (
+                patch.object(
+                    workflow,
+                    "maki_execute",
+                    side_effect=["done"] * (workflow.MAX_ATTEMPTS + 1),
+                ) as execute,
+                patch.object(
+                    workflow,
+                    "static_check_violations",
+                    side_effect=[["bad"]] * workflow.MAX_ATTEMPTS + [[]],
+                ),
+                patch.object(workflow, "snapshot_worktree", return_value=("", {})),
+                patch.object(workflow, "ensure_worktree_unchanged"),
+                patch.object(
+                    workflow,
+                    "maki_check",
+                    side_effect=["yes", "looks good", "accept"],
+                ) as check,
+                redirect_stdout(io.StringIO()),
+            ):
+                await workflow.execute_and_review(
+                    "task", "plan", Path(directory), "implementation",
+                    "exec prompt", "review prompt", "accept?",
+                )
+        self.assertEqual(execute.call_count, workflow.MAX_ATTEMPTS + 1)
+        self.assertEqual(check.call_count, 3)
+        self.assertIn("worth giving it one more go", check.call_args_list[0].args[0])
+        self.assertEqual(display.SESSION_SUBMISSIONS_OK, 1)
+        self.assertEqual(display.SESSION_REJECTS_RETRY, workflow.MAX_ATTEMPTS)
+        self.assertEqual(display.SESSION_REJECTS_ABORTED, 0)
+
+    async def test_extra_attempts_exhausted_aborts_without_asking_again(self):
+        display.reset_session_stats()
+        with tempfile.TemporaryDirectory() as directory:
+            with (
+                patch.object(
+                    workflow,
+                    "maki_execute",
+                    side_effect=["done"]
+                    * (workflow.MAX_ATTEMPTS + workflow.EXTRA_ATTEMPTS),
+                ) as execute,
+                patch.object(
+                    workflow, "static_check_violations", return_value=[["bad"]]
+                ),
+                patch.object(workflow, "maki_check", side_effect=["yes"]) as check,
+                redirect_stdout(io.StringIO()),
+            ):
+                with self.assertRaises(TaskRejected):
+                    await workflow.execute_and_review(
+                        "task", "plan", Path(directory), "implementation",
+                        "exec prompt", "review prompt", "accept?",
+                    )
+        self.assertEqual(
+            execute.call_count, workflow.MAX_ATTEMPTS + workflow.EXTRA_ATTEMPTS
+        )
+        self.assertEqual(check.call_count, 1)
+        self.assertEqual(display.SESSION_SUBMISSIONS_OK, 0)
+        self.assertEqual(
+            display.SESSION_REJECTS_RETRY,
+            workflow.MAX_ATTEMPTS + workflow.EXTRA_ATTEMPTS - 1,
+        )
         self.assertEqual(display.SESSION_REJECTS_ABORTED, 1)
 
 

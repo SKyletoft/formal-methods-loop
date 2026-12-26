@@ -8,7 +8,7 @@ from contextlib import asynccontextmanager, suppress
 import prompts
 from agda import changed_agda_files, proof_spec_violations
 from checks import static_check_violations
-from config import DEFAULT_JOBS, MAX_ATTEMPTS, ROOT
+from config import DEFAULT_JOBS, EXTRA_ATTEMPTS, MAX_ATTEMPTS, ROOT
 from display import (
     log,
     log_session_status,
@@ -115,9 +115,21 @@ async def ask_decision(prompt, ask, cwd, accept, reject):
     return None
 
 
+async def ask_for_extra_attempts(prompt, ask, cwd, label):
+    answer = await ask_decision(prompt, ask, cwd, "yes", "no")
+    if answer == "yes":
+        log(f"{label}: giving it {EXTRA_ATTEMPTS} more attempts")
+        return True
+    return False
+
+
 async def plan_task(task, worktree):
     previous = ""
-    for attempt in range(1, MAX_ATTEMPTS + 1):
+    limit = MAX_ATTEMPTS
+    extra_granted = False
+    attempt = 0
+    while attempt < limit:
+        attempt += 1
         prompt = prompts.PLAN.format(task=task)
         if previous:
             prompt += prompts.PLAN_REVISE.format(previous=previous)
@@ -132,9 +144,24 @@ async def plan_task(task, worktree):
         if ok == "yes":
             record_submission_ok()
             return candidate
-        record_reject(retry=attempt < MAX_ATTEMPTS)
+        log(f"plan rejected ({attempt}/{limit})")
+        retry = attempt < limit
+        if not retry and not extra_granted:
+            if await ask_for_extra_attempts(
+                prompts.PLAN_RETRY_STATE.format(
+                    previous=candidate, attempts=attempt, task=task
+                ),
+                maki_plan,
+                worktree,
+                "plan",
+            ):
+                extra_granted = True
+                limit += EXTRA_ATTEMPTS
+                retry = True
+        record_reject(retry=retry)
+        if not retry:
+            raise TaskRejected(f"no plan accepted for task: {task}")
         previous = candidate
-        log(f"plan rejected ({attempt}/{MAX_ATTEMPTS})")
     raise TaskRejected(f"no plan accepted for task: {task}")
 
 
@@ -176,8 +203,12 @@ async def execute_and_review(
 ):
     session_id = str(uuid.uuid4())
     feedback = ""
-    for attempt in range(1, MAX_ATTEMPTS + 1):
-        log(f"{label}: attempt {attempt}/{MAX_ATTEMPTS}")
+    limit = MAX_ATTEMPTS
+    extra_granted = False
+    attempt = 0
+    while attempt < limit:
+        attempt += 1
+        log(f"{label}: attempt {attempt}/{limit}")
         prompt = execute_prompt if attempt == 1 else feedback
         session = {"session_id": session_id, "resume": attempt > 1}
         if attempt == 1 and first_attempt_thinking is not None:
@@ -188,46 +219,66 @@ async def execute_and_review(
             output = await maki_execute(prompt, worktree, **session)
         if output.upper().startswith("SPEC_FIX"):
             raise SpecFix(output)
+        rejected = False
         if check_proofs:
             changed = await asyncio.to_thread(changed_agda_files, worktree)
             violations = await asyncio.to_thread(
                 proof_spec_violations, worktree, changed
             )
             if violations:
-                record_reject(retry=attempt < MAX_ATTEMPTS)
                 feedback = prompts.PROOF_CHECK_FAILED.format(
                     violations="\n".join(f"- {violation}" for violation in violations)
                 )
                 log(f"{label}: rejected by proof check")
-                continue
-        violations = await asyncio.to_thread(
-            static_check_violations, worktree, expect_failing_tests
-        )
-        if violations:
-            record_reject(retry=attempt < MAX_ATTEMPTS)
-            feedback = prompts.STATIC_CHECK_FAILED.format(
-                violations="\n".join(f"- {violation}" for violation in violations)
+                rejected = True
+        if not rejected:
+            violations = await asyncio.to_thread(
+                static_check_violations, worktree, expect_failing_tests
             )
-            log(f"{label}: rejected by static checks")
-            continue
-        before = await asyncio.to_thread(snapshot_worktree, worktree)
-        review = await maki_check(review_prompt + feedback, worktree)
-        verdict = await ask_decision(
-            prompts.REVIEW_STATE.format(
-                task=task, plan=plan, review=review, accept_question=accept_question
-            ),
-            maki_check,
-            worktree,
-            "accept",
-            "reject",
-        )
-        await asyncio.to_thread(ensure_worktree_unchanged, worktree, before, label)
-        if verdict == "accept":
-            record_submission_ok()
-            return
-        record_reject(retry=attempt < MAX_ATTEMPTS)
-        feedback = prompts.REVIEW_FEEDBACK.format(review=review)
-        log(f"{label}: rejected")
+            if violations:
+                feedback = prompts.STATIC_CHECK_FAILED.format(
+                    violations="\n".join(f"- {violation}" for violation in violations)
+                )
+                log(f"{label}: rejected by static checks")
+                rejected = True
+        if not rejected:
+            before = await asyncio.to_thread(snapshot_worktree, worktree)
+            review = await maki_check(review_prompt + feedback, worktree)
+            verdict = await ask_decision(
+                prompts.REVIEW_STATE.format(
+                    task=task, plan=plan, review=review, accept_question=accept_question
+                ),
+                maki_check,
+                worktree,
+                "accept",
+                "reject",
+            )
+            await asyncio.to_thread(ensure_worktree_unchanged, worktree, before, label)
+            if verdict == "accept":
+                record_submission_ok()
+                return
+            feedback = prompts.REVIEW_FEEDBACK.format(review=review)
+            log(f"{label}: rejected")
+        retry = attempt < limit
+        if not retry and not extra_granted:
+            if await ask_for_extra_attempts(
+                prompts.RETRY_STATE.format(
+                    task=task,
+                    plan=plan,
+                    label=label,
+                    attempts=attempt,
+                    feedback=feedback,
+                ),
+                maki_check,
+                worktree,
+                label,
+            ):
+                extra_granted = True
+                limit += EXTRA_ATTEMPTS
+                retry = True
+        record_reject(retry=retry)
+        if not retry:
+            raise TaskRejected(f"{label} not accepted for task: {task}")
     raise TaskRejected(f"{label} not accepted for task: {task}")
 
 
