@@ -27,7 +27,7 @@ from gitops import (
     cargo_docs,
     cargo_manifest,
     check_base_branch,
-    co_author_trailer,
+    co_author_trailers,
     commit_if_staged,
     current_branch,
     ensure_commit_trailers,
@@ -348,9 +348,9 @@ async def finalize(task, worktree, branch, base_branch, todo, done, lock=None):
     )
     if result.returncode != 0:
         raise TaskFailure(f"cargo fmt failed:\n{result.stderr or result.stdout}")
-    trailer = co_author_trailer()
+    trailers = co_author_trailers()
     await asyncio.to_thread(
-        commit_if_staged, (), ["-A"], f"task: {task}", trailer, cwd=worktree
+        commit_if_staged, (), ["-A"], f"task: {task}", trailers, cwd=worktree
     )
     async with _locked(lock):
         based = await asyncio.to_thread(
@@ -360,7 +360,7 @@ async def finalize(task, worktree, branch, base_branch, todo, done, lock=None):
         if based.returncode != 0:
             await asyncio.to_thread(git, "rebase", base_branch, cwd=worktree)
         await asyncio.to_thread(
-            ensure_commit_trailers, worktree, base_branch, trailer
+            ensure_commit_trailers, worktree, base_branch, trailers
         )
         await asyncio.to_thread(check_base_branch, base_branch)
         merged = await asyncio.to_thread(

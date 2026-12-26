@@ -123,6 +123,13 @@ class Maki:
         role = role or PROFILE_ROLES[profile]
         return self._stage_models()[role]
 
+    def all_models(self):
+        models = []
+        for model in self._stage_models().values():
+            if model not in models:
+                models.append(model)
+        return models
+
     def thinking_for(self, profile, role=None):
         role = role or PROFILE_ROLES[profile]
         return self._stage_thinkings()[role]
@@ -151,15 +158,20 @@ class Maki:
         hooks = Path(self._tmp.name) / "hooks"
         hooks.mkdir()
         hook = hooks / "prepare-commit-msg"
-        hook.write_text(
-            "#!/bin/sh\n"
-            'message="$1"\n'
-            f"trailer={shlex.quote(model_trailer(self.model_for('exec')))}\n"
-            'if ! grep -Fqx "$trailer" "$message"; then\n'
-            '    git interpret-trailers --in-place --trailer "$trailer" "$message"\n'
-            "fi\n",
-            encoding="utf-8",
-        )
+        hook_lines = ["#!/bin/sh\n", 'message="$1"\n']
+        trailers = []
+        for model in self.all_models():
+            trailer = model_trailer(model)
+            if trailer not in trailers:
+                trailers.append(trailer)
+        for trailer in trailers:
+            hook_lines.append(
+                f"trailer={shlex.quote(trailer)}\n"
+                'if ! grep -Fqx "$trailer" "$message"; then\n'
+                '    git interpret-trailers --in-place --trailer "$trailer" "$message"\n'
+                "fi\n"
+            )
+        hook.write_text("".join(hook_lines), encoding="utf-8")
         hook.chmod(0o755)
         base_env = os.environ.copy()
         config_count = int(base_env.get("GIT_CONFIG_COUNT", "0"))

@@ -175,6 +175,52 @@ class CommitCoAuthorTests(unittest.IsolatedAsyncioTestCase):
             "Co-authored-by: maki@qwen4-35b-a3b-ud-iq4_xs <maki@qwen4-35b-a3b-ud-iq4_xs>", commit
         )
 
+    async def test_commit_credits_all_models_as_co_authors(self):
+        with tempfile.TemporaryDirectory() as directory:
+            worktree = Path(directory)
+            (worktree / "Cargo.toml").write_text("[package]\n")
+            commands = []
+
+            def fake_git(*args, cwd=None, check=True):
+                commands.append(["git", *args])
+                if args[:2] == ("diff", "--cached"):
+                    return SimpleNamespace(returncode=1, stdout="", stderr="")
+                return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+            models = [
+                "openrouter/plan-model",
+                "openrouter/impl-model",
+                "openrouter/review-model",
+            ]
+            with (
+                patch.object(workflow, "check_base_branch"),
+                patch.object(workflow, "spec_changes", return_value=[]),
+                patch.object(workflow, "git", side_effect=fake_git),
+                patch.object(gitops, "git", side_effect=fake_git),
+                patch.object(
+                    workflow,
+                    "run",
+                    return_value=SimpleNamespace(returncode=0, stdout="", stderr=""),
+                ),
+                patch.object(tasks, "save_todo"),
+                patch.object(tasks, "commit_todo"),
+                patch.object(
+                    maki,
+                    "MAKI",
+                    SimpleNamespace(model=models[0], all_models=lambda: models),
+                ),
+            ):
+                await workflow.finalize(
+                    "task", worktree, "task/branch", "master", deque(), []
+                )
+
+        commit = next(cmd for cmd in commands if cmd[1] == "commit")
+        for name in ("plan-model", "impl-model", "review-model"):
+            self.assertIn(
+                f"Co-authored-by: maki@{name} <maki@{name}>",
+                commit,
+            )
+
     async def test_model_commit_without_trailer_is_tagged_before_merge(self):
         with tempfile.TemporaryDirectory() as directory:
             worktree = Path(directory)
@@ -221,6 +267,56 @@ class CommitCoAuthorTests(unittest.IsolatedAsyncioTestCase):
             "Co-authored-by: maki@qwen4-35b-a3b-ud-iq4_xs <maki@qwen4-35b-a3b-ud-iq4_xs>",
             " ".join(rebase),
         )
+
+    async def test_all_missing_model_trailers_are_added_on_rebase(self):
+        with tempfile.TemporaryDirectory() as directory:
+            worktree = Path(directory)
+            (worktree / "Cargo.toml").write_text("[package]\n")
+            commands = []
+
+            def fake_git(*args, cwd=None, check=True):
+                commands.append(["git", *args])
+                if args[:2] == ("log", "--format=%B%x00"):
+                    return SimpleNamespace(
+                        returncode=0,
+                        stdout="Implement the task\n\0",
+                        stderr="",
+                    )
+                return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+            models = [
+                "openrouter/plan-model",
+                "openrouter/impl-model",
+                "openrouter/review-model",
+            ]
+            with (
+                patch.object(workflow, "check_base_branch"),
+                patch.object(workflow, "spec_changes", return_value=[]),
+                patch.object(workflow, "git", side_effect=fake_git),
+                patch.object(gitops, "git", side_effect=fake_git),
+                patch.object(
+                    workflow,
+                    "run",
+                    return_value=SimpleNamespace(returncode=0, stdout="", stderr=""),
+                ),
+                patch.object(tasks, "save_todo"),
+                patch.object(tasks, "commit_todo"),
+                patch.object(
+                    maki,
+                    "MAKI",
+                    SimpleNamespace(model=models[0], all_models=lambda: models),
+                ),
+            ):
+                await workflow.finalize(
+                    "task", worktree, "task/branch", "master", deque(), []
+                )
+
+        rebase = " ".join(next(cmd for cmd in commands if cmd[1] == "rebase"))
+        for name in ("plan-model", "impl-model", "review-model"):
+            self.assertIn(
+                f"Co-authored-by: maki@{name} <maki@{name}>",
+                rebase,
+            )
 
     async def test_branch_is_rebased_when_base_advanced_before_merge(self):
         with tempfile.TemporaryDirectory() as directory:

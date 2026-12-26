@@ -476,9 +476,50 @@ class StageModelTests(unittest.TestCase):
             with patch.dict(os.environ, {"XDG_STATE_HOME": directory}):
                 with maki.Maki(impl_model="openrouter/impl-model") as runtime:
                     hook = Path(runtime.env["GIT_CONFIG_VALUE_0"]) / "prepare-commit-msg"
+                    text = hook.read_text()
                     self.assertIn(
                         "Co-authored-by: maki@impl-model <maki@impl-model>",
-                        hook.read_text(),
+                        text,
+                    )
+                    self.assertIn(
+                        "Co-authored-by: maki@base <maki@base>",
+                        text,
+                    )
+
+    def test_commit_hook_credits_all_stage_models(self):
+        with tempfile.TemporaryDirectory() as directory:
+            make_state(directory, model="openrouter/base")
+            with patch.dict(os.environ, {"XDG_STATE_HOME": directory}):
+                with maki.Maki(
+                    model="openrouter/base",
+                    plan_model="openrouter/plan-model",
+                    impl_model="openrouter/impl-model",
+                    review_model="openrouter/review-model",
+                ) as runtime:
+                    hook = Path(runtime.env["GIT_CONFIG_VALUE_0"]) / "prepare-commit-msg"
+                    text = hook.read_text()
+                    self.assertEqual(
+                        runtime.all_models(),
+                        [
+                            "openrouter/plan-model",
+                            "openrouter/impl-model",
+                            "openrouter/review-model",
+                        ],
+                    )
+                    for name in ("plan-model", "impl-model", "review-model"):
+                        self.assertIn(
+                            f"Co-authored-by: maki@{name} <maki@{name}>",
+                            text,
+                        )
+
+    def test_all_models_deduplicates_shared_stage_models(self):
+        with tempfile.TemporaryDirectory() as directory:
+            make_state(directory, model="openrouter/base")
+            with patch.dict(os.environ, {"XDG_STATE_HOME": directory}):
+                with maki.Maki(plan_model="openrouter/shared") as runtime:
+                    self.assertEqual(
+                        runtime.all_models(),
+                        ["openrouter/shared", "openrouter/base"],
                     )
 
     def test_same_backend_compares_stage_models(self):

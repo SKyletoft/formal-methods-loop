@@ -89,9 +89,12 @@ def list_paths(worktree, pathspec, base="HEAD", untracked=True, label=None):
 
 
 def commit_if_staged(paths, add_args, message, trailer, cwd=ROOT):
+    trailers = [trailer] if isinstance(trailer, str) else list(trailer)
     git("add", *add_args, cwd=cwd)
     diff_args = ["diff", "--cached", "--quiet"]
-    commit_args = ["commit", "-m", message, "--trailer", trailer]
+    commit_args = ["commit", "-m", message]
+    for item in trailers:
+        commit_args += ["--trailer", item]
     if paths:
         diff_args += ["--", *paths]
         commit_args += ["--", *paths]
@@ -227,15 +230,22 @@ def ensure_worktree_unchanged(worktree, before, label):
 
 
 def ensure_commit_trailers(worktree, base_branch, trailer):
+    trailers = [trailer] if isinstance(trailer, str) else list(trailer)
     logged = git("log", "--format=%B%x00", f"{base_branch}..HEAD", cwd=worktree)
     bodies = [body.strip("\n") for body in logged.stdout.split("\0") if body.strip("\n")]
-    if all(trailer in body.splitlines() for body in bodies):
+    if all(
+        all(item in body.splitlines() for item in trailers)
+        for body in bodies
+    ):
         return
-    quoted = shlex.quote(trailer)
-    command = (
-        f"git log -1 --format=%B | grep -Fqx {quoted}"
-        f" || git commit --amend --no-edit --trailer {quoted}"
-    )
+    checks = []
+    for item in trailers:
+        quoted = shlex.quote(item)
+        checks.append(
+            f"(git log -1 --format=%B | grep -Fqx {quoted}"
+            f" || git commit --amend --no-edit --trailer {quoted})"
+        )
+    command = " && ".join(checks)
     git("rebase", base_branch, "--exec", command, cwd=worktree)
 
 
@@ -271,15 +281,25 @@ def model_trailer(model):
     return f"Co-authored-by: {email} <{email}>"
 
 
-def co_author_trailer():
+def co_author_trailers():
     import maki
 
     runtime = maki.MAKI
     if runtime is None:
-        return model_trailer(None)
-    model_for = getattr(runtime, "model_for", None)
-    model = model_for("exec") if model_for is not None else runtime.model
-    return model_trailer(model)
+        models = [None]
+    else:
+        all_models = getattr(runtime, "all_models", None)
+        models = all_models() if all_models is not None else [runtime.model]
+    trailers = []
+    for model in models:
+        trailer = model_trailer(model)
+        if trailer not in trailers:
+            trailers.append(trailer)
+    return trailers or [model_trailer(None)]
+
+
+def co_author_trailer():
+    return co_author_trailers()[0]
 
 
 def loop_trailer():
