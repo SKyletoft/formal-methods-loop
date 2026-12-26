@@ -274,7 +274,12 @@ def model_trailer(model):
 def co_author_trailer():
     import maki
 
-    return model_trailer(maki.MAKI.model if maki.MAKI is not None else None)
+    runtime = maki.MAKI
+    if runtime is None:
+        return model_trailer(None)
+    model_for = getattr(runtime, "model_for", None)
+    model = model_for("exec") if model_for is not None else runtime.model
+    return model_trailer(model)
 
 
 def loop_trailer():

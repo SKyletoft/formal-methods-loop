@@ -27,7 +27,8 @@ def make_state(directory, api_key="from-maki", model=None, thinking=None, auth=T
 
 def call_runtime(
     model="claude/opus", thinking=None, profile="exec", stdout="  result  \n",
-    call_thinking=None, session_id=None, resume=False, fork_id=None,
+    call_thinking=None, session_id=None, resume=False, fork_id=None, role=None,
+    plan_model=None, impl_model=None, review_model=None,
 ):
     with tempfile.TemporaryDirectory() as directory:
         make_state(directory, model=model)
@@ -39,7 +40,12 @@ def call_runtime(
                 "MAX_THINKING_TOKENS": "parent",
             },
         ):
-            with maki.Maki(thinking=thinking) as runtime:
+            with maki.Maki(
+                thinking=thinking,
+                plan_model=plan_model,
+                impl_model=impl_model,
+                review_model=review_model,
+            ) as runtime:
                 completed = SimpleNamespace(stdout=stdout)
                 with patch.object(maki, "MAKI", runtime), \
                      patch.object(maki, "run", return_value=completed) as run, \
@@ -48,6 +54,7 @@ def call_runtime(
                     output = maki.call_maki(
                         "do the task", profile, thinking=call_thinking,
                         session_id=session_id, resume=resume, fork_id=fork_id,
+                        role=role,
                     )
                 return output, run.call_args, runtime
 
@@ -337,6 +344,97 @@ class ClaudeCallTests(unittest.TestCase):
                         with self.assertRaises(TaskFailure) as caught:
                             maki.call_maki("do the task", "exec")
                         self.assertIn("maki", str(caught.exception))
+
+
+class StageModelTests(unittest.TestCase):
+    def test_stage_overrides_apply_per_profile_and_fall_back_to_model(self):
+        kwargs = dict(
+            model="openrouter/base",
+            plan_model="openrouter/plan-model",
+            impl_model="openrouter/impl-model",
+            review_model="openrouter/review-model",
+        )
+        cases = [
+            ("plan", "openrouter/plan-model"),
+            ("exec", "openrouter/impl-model"),
+            ("check", "openrouter/review-model"),
+        ]
+        for profile, expected in cases:
+            with self.subTest(profile=profile):
+                _, call, runtime = call_runtime(profile=profile, **kwargs)
+                cmd = call.args[0]
+                self.assertEqual(cmd[0], "maki")
+                self.assertEqual(cmd[cmd.index("--model") + 1], expected)
+                self.assertEqual(
+                    runtime.model_for(profile),
+                    expected,
+                )
+        _, call, _ = call_runtime(model="openrouter/base")
+        cmd = call.args[0]
+        self.assertEqual(cmd[cmd.index("--model") + 1], "openrouter/base")
+
+    def test_role_override_uses_review_model_with_plan_profile(self):
+        _, call, _ = call_runtime(
+            model="openrouter/base",
+            plan_model="openrouter/plan-model",
+            review_model="openrouter/review-model",
+            profile="plan",
+            role="review",
+        )
+        cmd = call.args[0]
+        self.assertEqual(cmd[cmd.index("--model") + 1], "openrouter/review-model")
+        allowed = cmd[cmd.index("--allowed-tools") + 1].split(",")
+        self.assertEqual(set(allowed), maki.PROFILES["plan"])
+
+    def test_mixed_backends_select_backend_per_profile(self):
+        _, plan_call, _ = call_runtime(
+            model="openrouter/base",
+            plan_model="claude/plan-opus",
+            impl_model="openrouter/impl-model",
+            profile="plan",
+        )
+        plan_cmd = plan_call.args[0]
+        self.assertEqual(plan_cmd[0], "claude")
+        self.assertEqual(plan_cmd[plan_cmd.index("--model") + 1], "plan-opus")
+        _, impl_call, _ = call_runtime(
+            model="openrouter/base",
+            plan_model="claude/plan-opus",
+            impl_model="openrouter/impl-model",
+            profile="exec",
+        )
+        impl_cmd = impl_call.args[0]
+        self.assertEqual(impl_cmd[0], "maki")
+        self.assertEqual(impl_cmd[impl_cmd.index("--model") + 1], "openrouter/impl-model")
+        self.assertNotEqual(plan_call.kwargs["env"], impl_call.kwargs["env"])
+        self.assertFalse(
+            Path(plan_call.kwargs["env"]["XDG_STATE_HOME"]).parent.name.startswith(
+                "fmloop-maki-"
+            )
+        )
+        self.assertTrue(
+            Path(impl_call.kwargs["env"]["XDG_STATE_HOME"]).parent.name.startswith(
+                "fmloop-maki-"
+            )
+        )
+
+    def test_commit_hook_uses_impl_model_override(self):
+        with tempfile.TemporaryDirectory() as directory:
+            make_state(directory, model="openrouter/base")
+            with patch.dict(os.environ, {"XDG_STATE_HOME": directory}):
+                with maki.Maki(impl_model="openrouter/impl-model") as runtime:
+                    hook = Path(runtime.env["GIT_CONFIG_VALUE_0"]) / "prepare-commit-msg"
+                    self.assertIn(
+                        "Co-authored-by: maki@impl-model <maki@impl-model>",
+                        hook.read_text(),
+                    )
+
+    def test_same_backend_compares_stage_models(self):
+        with tempfile.TemporaryDirectory() as directory:
+            make_state(directory, model="openrouter/base")
+            with patch.dict(os.environ, {"XDG_STATE_HOME": directory}):
+                with maki.Maki(plan_model="claude/opus") as runtime:
+                    self.assertTrue(runtime.same_backend("exec", "check"))
+                    self.assertFalse(runtime.same_backend("plan", "exec"))
 
 
 class ThinkingOverrideTests(unittest.TestCase):

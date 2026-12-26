@@ -35,6 +35,21 @@ def parse_args(argv=None):
         ),
     )
     parser.add_argument(
+        "--plan-model",
+        metavar="MODEL",
+        help="model spec for planning stages (overrides --model)",
+    )
+    parser.add_argument(
+        "--impl-model",
+        metavar="MODEL",
+        help="model spec for implementation stages (overrides --model)",
+    )
+    parser.add_argument(
+        "--review-model",
+        metavar="MODEL",
+        help="model spec for review and triage stages (overrides --model)",
+    )
+    parser.add_argument(
         "--thinking",
         type=thinking_level,
         metavar="LEVEL",
@@ -55,7 +70,13 @@ def main(options=None):
     if options is None:
         options = parse_args()
     try:
-        with maki.Maki(options.model, options.thinking) as runtime:
+        with maki.Maki(
+            options.model,
+            options.thinking,
+            plan_model=getattr(options, "plan_model", None),
+            impl_model=getattr(options, "impl_model", None),
+            review_model=getattr(options, "review_model", None),
+        ) as runtime:
             maki.MAKI = runtime
             workflow.run_loop(
                 watch_input=True,

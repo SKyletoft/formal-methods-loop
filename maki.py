@@ -66,14 +66,50 @@ def read_maki_api_key(path):
     return key
 
 
+PROFILE_ROLES = {"plan": "plan", "exec": "impl", "check": "review"}
+MODEL_ROLES = ("plan", "impl", "review")
+
+
+def model_backend(model):
+    return "claude" if claude_model_spec(model) is not None else "maki"
+
+
 class Maki:
-    def __init__(self, model=None, thinking=None):
+    def __init__(
+        self,
+        model=None,
+        thinking=None,
+        plan_model=None,
+        impl_model=None,
+        review_model=None,
+    ):
         self.model = model
         self.thinking = thinking
+        self.plan_model = plan_model
+        self.impl_model = impl_model
+        self.review_model = review_model
         self.env = None
+        self.claude_env = None
         self._tmp = None
         self._auth_template = None
         self._thinking_envs = {}
+
+    def _stage_models(self):
+        overrides = {
+            "plan": self.plan_model,
+            "impl": self.impl_model,
+            "review": self.review_model,
+        }
+        return {role: overrides[role] or self.model for role in MODEL_ROLES}
+
+    def model_for(self, profile, role=None):
+        role = role or PROFILE_ROLES[profile]
+        return self._stage_models()[role]
+
+    def same_backend(self, profile_a, profile_b):
+        return model_backend(self.model_for(profile_a)) == model_backend(
+            self.model_for(profile_b)
+        )
 
     def __enter__(self):
         source = maki_state_dir()
@@ -82,7 +118,8 @@ class Maki:
             model_file = source / "model"
             if model_file.is_file():
                 self.model = model_file.read_text(encoding="utf-8").strip() or None
-        claude_spec = claude_model_spec(self.model)
+        stage_models = self._stage_models()
+        uses_maki = any(model_backend(model) == "maki" for model in stage_models.values())
         explicit_thinking = self.thinking is not None
         source_thinking = source / "thinking"
         if not explicit_thinking and source_thinking.is_file():
@@ -96,20 +133,21 @@ class Maki:
         hook.write_text(
             "#!/bin/sh\n"
             'message="$1"\n'
-            f"trailer={shlex.quote(model_trailer(self.model))}\n"
+            f"trailer={shlex.quote(model_trailer(self.model_for('exec')))}\n"
             'if ! grep -Fqx "$trailer" "$message"; then\n'
             '    git interpret-trailers --in-place --trailer "$trailer" "$message"\n'
             "fi\n",
             encoding="utf-8",
         )
         hook.chmod(0o755)
-        self.env = os.environ.copy()
-        config_count = int(self.env.get("GIT_CONFIG_COUNT", "0"))
-        self.env[f"GIT_CONFIG_KEY_{config_count}"] = "core.hooksPath"
-        self.env[f"GIT_CONFIG_VALUE_{config_count}"] = str(hooks)
-        self.env["GIT_CONFIG_COUNT"] = str(config_count + 1)
-        if claude_spec is not None:
-            backend = "claude"
+        base_env = os.environ.copy()
+        config_count = int(base_env.get("GIT_CONFIG_COUNT", "0"))
+        base_env[f"GIT_CONFIG_KEY_{config_count}"] = "core.hooksPath"
+        base_env[f"GIT_CONFIG_VALUE_{config_count}"] = str(hooks)
+        base_env["GIT_CONFIG_COUNT"] = str(config_count + 1)
+        self.claude_env = base_env
+        if not uses_maki:
+            self.env = base_env
         else:
             read_maki_api_key(auth)
             state_root = Path(self._tmp.name) / "state"
@@ -124,11 +162,26 @@ class Maki:
                 (state_dir / "thinking").write_text(self.thinking, encoding="utf-8")
             elif source_thinking.is_file():
                 shutil.copyfile(source_thinking, state_dir / "thinking")
+            self.env = dict(base_env)
             self.env["XDG_STATE_HOME"] = str(state_root)
             self.env.pop("OPENROUTER_API_KEY", None)
-            backend = "maki"
-        log(f"{backend}: model={self.model or 'default'}, thinking={self.thinking or 'default'}")
+        self._log_models(stage_models)
         return self
+
+    def _log_models(self, stage_models):
+        values = set(stage_models.values())
+        thinking = self.thinking or "default"
+        if len(values) == 1:
+            model = next(iter(values))
+            log(
+                f"{model_backend(model)}: model={model or 'default'}, thinking={thinking}"
+            )
+            return
+        parts = []
+        for role in MODEL_ROLES:
+            model = stage_models[role]
+            parts.append(f"{role}={model or 'default'} ({model_backend(model)})")
+        log("models: " + ", ".join(parts) + f", thinking={thinking}")
 
     def env_for_thinking(self, thinking=None):
         if thinking is None or thinking == self.thinking:
@@ -175,7 +228,9 @@ def _session_args(session_id, resume, fork_id=None):
     return None
 
 
-def _maki_invocation(prompt, profile, session_id=None, resume=False, fork_id=None):
+def _maki_invocation(
+    prompt, profile, session_id=None, resume=False, fork_id=None, model=None
+):
     allowed = PROFILES[profile]
     cmd = [
         "maki", "--print", "--trust", "--no-plugins", "--exit-on-done",
@@ -185,16 +240,17 @@ def _maki_invocation(prompt, profile, session_id=None, resume=False, fork_id=Non
         "--allowed-tools", ",".join(t for t in ALL_TOOLS if t in allowed),
         "--disallowed-tools", ",".join(t for t in ALL_TOOLS if t not in allowed),
     ])
-    if MAKI.model:
-        cmd.extend(["--model", MAKI.model])
+    if model:
+        cmd.extend(["--model", model])
     cmd.extend(["--", prompt])
     return cmd
 
 
 def _claude_invocation(
-    prompt, profile, thinking=None, session_id=None, resume=False, fork_id=None
+    prompt, profile, thinking=None, session_id=None, resume=False, fork_id=None,
+    model=None,
 ):
-    spec = claude_model_spec(MAKI.model)
+    spec = claude_model_spec(model)
     tools = CLAUDE_PROFILES[profile]
     cmd = ["claude", "-p", "--output-format", "text"]
     cmd.extend(_session_args(session_id, resume, fork_id) or ["--no-session-persistence"])
@@ -204,7 +260,7 @@ def _claude_invocation(
     cmd.append("--allowedTools")
     cmd.extend(tools)
     cmd.extend(["--disallowedTools", "mcp__*"])
-    env = dict(MAKI.env)
+    env = dict(MAKI.claude_env)
     if thinking is None:
         thinking = MAKI.thinking
     if thinking in {"low", "medium", "high", "xhigh", "max"}:
@@ -225,19 +281,23 @@ def _log_call(cmd, profile, prompt):
 
 
 def _prepare_call(
-    prompt, profile, thinking=None, session_id=None, resume=False, fork_id=None
+    prompt, profile, thinking=None, session_id=None, resume=False, fork_id=None,
+    role=None,
 ):
     if MAKI is None:
         fail("maki runtime is not initialized")
-    if claude_model_spec(MAKI.model) is not None:
+    model = MAKI.model_for(profile, role)
+    if claude_model_spec(model) is not None:
         cmd, env = _claude_invocation(
             prompt, profile, thinking,
             session_id=session_id, resume=resume, fork_id=fork_id,
+            model=model,
         )
         backend = "claude"
     else:
         cmd = _maki_invocation(
-            prompt, profile, session_id=session_id, resume=resume, fork_id=fork_id
+            prompt, profile, session_id=session_id, resume=resume, fork_id=fork_id,
+            model=model,
         )
         env = MAKI.env_for_thinking(thinking)
         backend = "maki"
@@ -266,57 +326,68 @@ async def _run_call_async(cmd, env, backend, cwd):
 
 
 def call_maki(
-    prompt, profile, cwd=ROOT, thinking=None, session_id=None, resume=False, fork_id=None
+    prompt, profile, cwd=ROOT, thinking=None, session_id=None, resume=False, fork_id=None,
+    role=None,
 ):
     cmd, env, backend = _prepare_call(
         prompt, profile, thinking,
-        session_id=session_id, resume=resume, fork_id=fork_id,
+        session_id=session_id, resume=resume, fork_id=fork_id, role=role,
     )
     return _run_call(cmd, env, backend, cwd)
 
 
 async def call_maki_async(
-    prompt, profile, cwd=ROOT, thinking=None, session_id=None, resume=False, fork_id=None
+    prompt, profile, cwd=ROOT, thinking=None, session_id=None, resume=False, fork_id=None,
+    role=None,
 ):
     cmd, env, backend = _prepare_call(
         prompt, profile, thinking,
-        session_id=session_id, resume=resume, fork_id=fork_id,
+        session_id=session_id, resume=resume, fork_id=fork_id, role=role,
     )
     return await _run_call_async(cmd, env, backend, cwd)
 
 
 def call_claude(
-    prompt, profile, cwd=ROOT, thinking=None, session_id=None, resume=False, fork_id=None
+    prompt, profile, cwd=ROOT, thinking=None, session_id=None, resume=False, fork_id=None,
+    role=None,
 ):
     if MAKI is None:
         fail("maki runtime is not initialized")
     cmd, env = _claude_invocation(
         prompt, profile, thinking,
         session_id=session_id, resume=resume, fork_id=fork_id,
+        model=MAKI.model_for(profile, role),
     )
     _log_call(cmd, profile, prompt)
     return _run_call(cmd, env, "claude", cwd)
 
 
 async def call_claude_async(
-    prompt, profile, cwd=ROOT, thinking=None, session_id=None, resume=False, fork_id=None
+    prompt, profile, cwd=ROOT, thinking=None, session_id=None, resume=False, fork_id=None,
+    role=None,
 ):
     if MAKI is None:
         fail("maki runtime is not initialized")
     cmd, env = _claude_invocation(
         prompt, profile, thinking,
         session_id=session_id, resume=resume, fork_id=fork_id,
+        model=MAKI.model_for(profile, role),
     )
     _log_call(cmd, profile, prompt)
     return await _run_call_async(cmd, env, "claude", cwd)
 
 
 async def maki_plan(
-    prompt, cwd=ROOT, session_id=None, resume=False, fork_id=None
+    prompt, cwd=ROOT, session_id=None, resume=False, fork_id=None, role=None
 ):
+    if role is None:
+        return await call_maki_async(
+            prompt, "plan", cwd,
+            session_id=session_id, resume=resume, fork_id=fork_id,
+        )
     return await call_maki_async(
         prompt, "plan", cwd,
-        session_id=session_id, resume=resume, fork_id=fork_id,
+        session_id=session_id, resume=resume, fork_id=fork_id, role=role,
     )
 
 

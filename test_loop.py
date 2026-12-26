@@ -13,6 +13,24 @@ class ArgumentTests(unittest.TestCase):
         self.assertEqual(options.model, "openrouter/test-model")
         self.assertEqual(options.thinking, "high")
 
+    def test_parses_stage_model_overrides(self):
+        options = loop.parse_args([
+            "--model", "openrouter/base",
+            "--plan-model", "claude/opus",
+            "--impl-model", "openrouter/impl",
+            "--review-model", "claude/sonnet",
+        ])
+        self.assertEqual(options.model, "openrouter/base")
+        self.assertEqual(options.plan_model, "claude/opus")
+        self.assertEqual(options.impl_model, "openrouter/impl")
+        self.assertEqual(options.review_model, "claude/sonnet")
+
+    def test_stage_model_overrides_default_to_none(self):
+        options = loop.parse_args([])
+        self.assertIsNone(options.plan_model)
+        self.assertIsNone(options.impl_model)
+        self.assertIsNone(options.review_model)
+
     def test_accepts_numeric_thinking_budget(self):
         options = loop.parse_args(["--thinking", "8192"])
         self.assertEqual(options.thinking, "8192")

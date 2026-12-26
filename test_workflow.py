@@ -17,6 +17,12 @@ from errors import SpecFix, TaskFailure, TaskRejected
 
 
 class TriageTests(unittest.IsolatedAsyncioTestCase):
+    async def test_triage_uses_review_model_role(self):
+        with patch.object(workflow, "maki_plan", return_value="yes") as maki_plan:
+            with redirect_stdout(io.StringIO()):
+                self.assertIsNone(await workflow.triage_task("task"))
+        self.assertEqual(maki_plan.call_args.kwargs.get("role"), "review")
+
     async def test_retries_unusable_triage_response(self):
         with patch.object(
             workflow, "maki_plan", side_effect=["I cannot decide", "- [ ] first\n- [ ] second"]
@@ -475,6 +481,15 @@ class PlanTaskTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(plan.call_count, 3)
         self.assertIn("maybe", plan.call_args_list[2].args[0])
 
+    async def test_plan_acceptance_reviews_use_review_model_role(self):
+        with (
+            patch.object(workflow, "maki_plan", side_effect=["plan", "yes"]) as plan,
+            redirect_stdout(io.StringIO()),
+        ):
+            self.assertEqual(await workflow.plan_task("task", Path("/tmp")), "plan")
+        self.assertNotIn("role", plan.call_args_list[0].kwargs)
+        self.assertEqual(plan.call_args_list[1].kwargs.get("role"), "review")
+
     async def test_plan_task_forks_exploration_session(self):
         with (
             patch.object(workflow, "maki_plan", side_effect=["plan", "yes"]) as plan,
@@ -728,6 +743,37 @@ class RunTaskTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(seen["explore_session"])
         self.assertEqual(seen["plan_exploration"], seen["explore_session"])
         self.assertEqual(seen["execute_explorations"], [seen["explore_session"]] * 2)
+
+    async def test_cross_backend_plan_and_impl_skip_exploration_fork(self):
+        seen = {}
+
+        async def explore(prompt, cwd=None, session_id=None):
+            seen["explore"] = session_id
+            return ""
+
+        async def plan(task, worktree, exploration_id=None):
+            seen["plan"] = exploration_id
+            return "plan"
+
+        async def execute(*args, **kwargs):
+            seen.setdefault("execute", []).append(kwargs.get("exploration_id"))
+
+        with (
+            patch.object(maki, "MAKI", SimpleNamespace(same_backend=lambda a, b: False)),
+            patch.object(workflow, "triage_task", return_value=None),
+            patch.object(workflow, "maki_plan", side_effect=explore),
+            patch.object(workflow, "ensure_worktree", return_value=(Path("/tmp"), "branch")),
+            patch.object(workflow, "cargo_docs"),
+            patch.object(workflow, "plan_task", side_effect=plan),
+            patch.object(workflow, "execute_and_review", side_effect=execute),
+            patch.object(workflow, "finalize"),
+            redirect_stdout(io.StringIO()),
+        ):
+            await workflow.run_task("task", "master", deque(), set(), [])
+
+        self.assertTrue(seen["explore"])
+        self.assertEqual(seen["plan"], seen["explore"])
+        self.assertEqual(seen["execute"], [None, None])
 
     async def test_cargo_docs_run_before_exploration(self):
         events = []

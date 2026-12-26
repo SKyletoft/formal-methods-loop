@@ -4,7 +4,9 @@ import sys
 import threading
 import uuid
 from contextlib import asynccontextmanager, suppress
+from functools import partial
 
+import maki
 import prompts
 from agda import changed_agda_files, proof_spec_violations
 from checks import static_check_violations
@@ -132,6 +134,7 @@ async def plan_task(task, worktree, exploration_id=None):
     extra_granted = False
     attempt = 0
     plan_session = str(uuid.uuid4())
+    review_plan = partial(maki_plan, role="review")
     while attempt < limit:
         attempt += 1
         prompt = prompts.PLAN.format(task=task)
@@ -153,7 +156,7 @@ async def plan_task(task, worktree, exploration_id=None):
             )
         ok = await ask_decision(
             prompts.PLAN_ACCEPT_STATE.format(plan=candidate, task=task),
-            maki_plan,
+            review_plan,
             worktree,
             "yes",
             "no",
@@ -168,7 +171,7 @@ async def plan_task(task, worktree, exploration_id=None):
                 prompts.PLAN_RETRY_STATE.format(
                     previous=candidate, attempts=attempt, task=task
                 ),
-                maki_plan,
+                review_plan,
                 worktree,
                 "plan",
             ):
@@ -195,7 +198,7 @@ async def triage_task(task):
                 prompt += prompts.TRIAGE_SPLIT_REVISE.format(previous=previous)
             else:
                 prompt += prompts.TRIAGE_REVISE.format(previous=previous)
-        answer = (await maki_plan(prompt)).strip()
+        answer = (await maki_plan(prompt, role="review")).strip()
         if not split_required and re.fullmatch(r"yes[.!]?", answer, re.IGNORECASE):
             return None
         children = parse_task_lines(answer)
@@ -399,6 +402,16 @@ async def run_task(task, base_branch, todo, seen, done, lock=None):
         )
     with task_stage("plan"):
         plan = await plan_task(task, worktree, exploration_id)
+    fork_id = exploration_id
+    runtime = maki.MAKI
+    if (
+        fork_id
+        and runtime is not None
+        and hasattr(runtime, "same_backend")
+        and not runtime.same_backend("plan", "exec")
+    ):
+        log("plan and implementation use different backends; not forking exploration session")
+        fork_id = None
     with task_stage("tests/proofs"):
         await execute_and_review(
             task,
@@ -412,7 +425,7 @@ async def run_task(task, base_branch, todo, seen, done, lock=None):
             prompts.TESTS_ACCEPT,
             check_proofs=True,
             expect_failing_tests=True,
-            exploration_id=exploration_id,
+            exploration_id=fork_id,
         )
     with task_stage("implementation"):
         await execute_and_review(
@@ -426,7 +439,7 @@ async def run_task(task, base_branch, todo, seen, done, lock=None):
             ),
             prompts.IMPL_ACCEPT,
             first_attempt_thinking="low",
-            exploration_id=exploration_id,
+            exploration_id=fork_id,
         )
     with task_stage("finalize"):
         await finalize(task, worktree, branch, base_branch, todo, done, lock)
