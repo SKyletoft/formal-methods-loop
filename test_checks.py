@@ -56,6 +56,7 @@ class StaticCheckTests(unittest.TestCase):
             completed(),
             completed(),
             completed(),
+            completed(),
             completed(returncode=101, stdout="test result: FAILED. 1 passed; 1 failed\n"),
             completed(),
         ]
@@ -74,6 +75,10 @@ class StaticCheckTests(unittest.TestCase):
                     "--all-targets", "--", "-D", "warnings",
                 ],
                 [
+                    "nix", "develop", "--command", "cargo", "doc",
+                    "--manifest-path", "backend/Cargo.toml",
+                ],
+                [
                     "nix", "develop", "--command", "cargo", "test",
                     "--manifest-path", "backend/Cargo.toml", "--no-run",
                 ],
@@ -85,18 +90,25 @@ class StaticCheckTests(unittest.TestCase):
             ],
         )
         self.assertEqual(calls[0][1], worktree)
-        self.assertEqual(calls[4][1], worktree / "backend")
+        self.assertEqual(calls[5][1], worktree / "backend")
         self.assertTrue(all(check is False for _, _, check in calls))
 
     def test_implementation_stage_runs_passing_tests(self):
         worktree = self.make_worktree()
         (worktree / "backend" / "ImplProofs.agda").write_text("module ImplProofs where\n")
         violations, calls = self.run_checks(
-            worktree, [completed(), completed(), completed(), completed()]
+            worktree, [completed(), completed(), completed(), completed(), completed()]
         )
         self.assertEqual(violations, [])
         self.assertEqual(
             calls[2][0],
+            [
+                "nix", "develop", "--command", "cargo", "doc",
+                "--manifest-path", "backend/Cargo.toml",
+            ],
+        )
+        self.assertEqual(
+            calls[3][0],
             [
                 "nix", "develop", "--command", "cargo", "test",
                 "--manifest-path", "backend/Cargo.toml",
@@ -108,7 +120,7 @@ class StaticCheckTests(unittest.TestCase):
         (worktree / "backend" / "ImplProofs.agda").write_text("module ImplProofs where\n")
         violations, _ = self.run_checks(
             worktree,
-            [completed(), completed(), completed(), completed(), completed()],
+            [completed(), completed(), completed(), completed(), completed(), completed()],
             expect_failing_tests=True,
         )
         self.assertEqual(len(violations), 1)
@@ -121,6 +133,7 @@ class StaticCheckTests(unittest.TestCase):
         violations, calls = self.run_checks(
             worktree,
             [
+                completed(),
                 completed(),
                 completed(),
                 completed(returncode=101, stderr="error[E0425]\n"),
@@ -148,6 +161,7 @@ class StaticCheckTests(unittest.TestCase):
                 completed(),
                 completed(),
                 completed(),
+                completed(),
                 completed(returncode=101, stderr="error: could not compile\n"),
                 completed(),
             ],
@@ -164,6 +178,7 @@ class StaticCheckTests(unittest.TestCase):
             [
                 completed(),
                 completed(),
+                completed(),
                 completed(returncode=101, stdout="test result: FAILED. 0 passed; 1 failed\n"),
                 completed(),
             ],
@@ -171,6 +186,44 @@ class StaticCheckTests(unittest.TestCase):
         self.assertEqual(len(violations), 1)
         self.assertIn("cargo test failed", violations[0])
         self.assertIn("test result: FAILED", violations[0])
+
+    def test_doc_build_failure_is_a_violation(self):
+        worktree = self.make_worktree()
+        (worktree / "backend" / "ImplProofs.agda").write_text("module ImplProofs where\n")
+        violations, _ = self.run_checks(
+            worktree,
+            [
+                completed(),
+                completed(),
+                completed(returncode=1, stderr="error: unresolved link to `foo`\n"),
+                completed(),
+                completed(),
+            ],
+        )
+        self.assertEqual(len(violations), 1)
+        self.assertIn("cargo doc failed", violations[0])
+        self.assertIn("docs must build cleanly", violations[0])
+        self.assertIn("unresolved link", violations[0])
+
+    def test_doc_gate_denies_warnings(self):
+        worktree = self.make_worktree()
+        (worktree / "backend" / "ImplProofs.agda").write_text("module ImplProofs where\n")
+        calls = []
+
+        def fake_run(cmd, cwd=None, check=True, env=None, **kwargs):
+            calls.append((cmd, env))
+            return completed()
+
+        with (
+            patch.object(checks, "run", side_effect=fake_run),
+            patch.object(checks, "changed_agda_files", return_value=[]),
+            redirect_stdout(io.StringIO()),
+        ):
+            checks.static_check_violations(worktree)
+
+        doc_envs = [env for cmd, env in calls if "doc" in cmd]
+        self.assertEqual(len(doc_envs), 1)
+        self.assertEqual(doc_envs[0].get("RUSTDOCFLAGS"), "-D warnings")
 
     def test_missing_manifest_skips_rust_checks(self):
         worktree = self.make_worktree(manifest=None, agda_lib=None)

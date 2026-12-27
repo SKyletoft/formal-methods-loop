@@ -1,3 +1,5 @@
+import os
+
 from agda import changed_agda_files, postulate_violations
 from gitops import cargo_manifest, run
 
@@ -55,6 +57,14 @@ def _rust_violations(worktree, manifest, expect_failing_tests):
     )
     if clippy.returncode != 0:
         violations.append(_failed("cargo clippy", clippy))
+    doc = run(
+        ["nix", "develop", "--command", "cargo", "doc", "--manifest-path", rel],
+        cwd=worktree,
+        check=False,
+        env={**os.environ, "RUSTDOCFLAGS": "-D warnings"},
+    )
+    if doc.returncode != 0:
+        violations.append(_failed("cargo doc", doc, "docs must build cleanly"))
     test_cmd = ["nix", "develop", "--command", "cargo", "test", "--manifest-path", rel]
     if expect_failing_tests:
         compile_result = run([*test_cmd, "--no-run"], cwd=worktree, check=False)
