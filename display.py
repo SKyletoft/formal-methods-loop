@@ -19,6 +19,8 @@ TASK_COLORS = (
     "\x1b[34m",
     "\x1b[31m",
 )
+TASK_COLOR_NAMES = ("cyan", "magenta", "yellow", "green", "blue", "red")
+_TUI_BACKEND = None
 _TASK_OUTPUT = contextvars.ContextVar("task_output", default=None)
 _ACTIVE_OUTPUTS = []
 _CURRENT_STAGE = contextvars.ContextVar("task_stage", default=None)
@@ -66,7 +68,19 @@ def _clear_status_locked():
         STATUS_WIDTH = 0
 
 
+def set_tui_backend(backend):
+    global _TUI_BACKEND
+    with _OUTPUT_LOCK:
+        _TUI_BACKEND = backend
+
+
+def tui_active():
+    return _TUI_BACKEND is not None
+
+
 def clear_status():
+    if _TUI_BACKEND is not None:
+        return
     with _OUTPUT_LOCK:
         _clear_status_locked()
 
@@ -78,6 +92,10 @@ def emit(text):
     if output is not None:
         output.write(text)
         return
+    backend = _TUI_BACKEND
+    if backend is not None:
+        backend.write_system(text)
+        return
     with _OUTPUT_LOCK:
         _clear_status_locked()
         sys.stdout.write(text)
@@ -87,14 +105,25 @@ def emit(text):
 class TaskOutput:
     def __init__(self, label, color):
         self.label = label
-        self.color = color
+        if isinstance(color, int):
+            self.color_index = color
+            self.color = TASK_COLORS[color % len(TASK_COLORS)]
+        else:
+            self.color = color
+            self.color_index = TASK_COLORS.index(color) if color in TASK_COLORS else 0
         self._chunks = []
 
     def write(self, text):
+        backend = _TUI_BACKEND
+        if backend is not None:
+            backend.write_task(self.label, self.color_index, text)
+            return
         with _OUTPUT_LOCK:
             self._chunks.append(text)
 
     def flush(self):
+        if _TUI_BACKEND is not None:
+            return
         with _OUTPUT_LOCK:
             if not self._chunks:
                 return
@@ -117,17 +146,26 @@ class TaskOutput:
 
 @contextmanager
 def task_output(label, color_index):
-    output = TaskOutput(label, TASK_COLORS[color_index % len(TASK_COLORS)])
-    with _OUTPUT_LOCK:
-        _ACTIVE_OUTPUTS.append(output)
+    output = TaskOutput(label, color_index % len(TASK_COLORS))
+    backend = _TUI_BACKEND
+    if backend is not None:
+        backend.open_task(output.label, output.color_index)
+    else:
+        with _OUTPUT_LOCK:
+            _ACTIVE_OUTPUTS.append(output)
     token = _TASK_OUTPUT.set(output)
     try:
         yield output
     finally:
         _TASK_OUTPUT.reset(token)
-        with _OUTPUT_LOCK:
-            _ACTIVE_OUTPUTS.remove(output)
-        output.flush()
+        backend = _TUI_BACKEND
+        if backend is not None:
+            backend.close_task(output.label, output.color_index)
+        else:
+            with _OUTPUT_LOCK:
+                if output in _ACTIVE_OUTPUTS:
+                    _ACTIVE_OUTPUTS.remove(output)
+            output.flush()
 
 
 def log(message):
@@ -218,6 +256,10 @@ def session_status():
 
 def log_session_status():
     global STATUS_WIDTH
+    backend = _TUI_BACKEND
+    if backend is not None:
+        backend.update_status(session_status())
+        return
     line = f"[loop] session: {session_status()}"
     with _OUTPUT_LOCK:
         for output in list(_ACTIVE_OUTPUTS):

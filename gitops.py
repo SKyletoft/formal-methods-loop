@@ -1,8 +1,10 @@
 import asyncio
+import codecs
 import hashlib
 import os
 import shlex
 import subprocess
+import threading
 
 from config import ROOT, TODO, WORKTREES
 from display import command_line, emit, fail, log
@@ -21,22 +23,80 @@ def _failed(cmd, cwd, result):
     return TaskFailure(f"{' '.join(cmd)} failed in {cwd}:\n{result.stderr or result.stdout}")
 
 
+def _pump_sync(stream, output):
+    decoder = codecs.getincrementaldecoder("utf-8")("replace")
+    parts = []
+    while True:
+        chunk = os.read(stream.fileno(), 4096)
+        if not chunk:
+            break
+        text = decoder.decode(chunk)
+        if text:
+            parts.append(text)
+            emit(text)
+    tail = decoder.decode(b"", final=True)
+    if tail:
+        parts.append(tail)
+        emit(tail)
+    text = "".join(parts)
+    if text and not text.endswith("\n"):
+        emit("\n")
+    output.append(text)
+
+
 def run(cmd, cwd=ROOT, check=True, env=None, log_cmd=True):
     if log_cmd:
         log(command_line(cmd))
-    result = subprocess.run(
-        cmd,
+    process = subprocess.Popen(
+        [str(part) for part in cmd],
         cwd=cwd,
         env=env,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
-        capture_output=True,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
     )
-    _emit_result(result)
+    stdout = []
+    stderr = []
+    pumps = [
+        threading.Thread(target=_pump_sync, args=(process.stdout, stdout)),
+        threading.Thread(target=_pump_sync, args=(process.stderr, stderr)),
+    ]
+    for pump in pumps:
+        pump.start()
+    returncode = process.wait()
+    for pump in pumps:
+        pump.join()
+    process.stdout.close()
+    process.stderr.close()
+    result = subprocess.CompletedProcess(
+        cmd,
+        returncode,
+        stdout[0] if stdout else "",
+        stderr[0] if stderr else "",
+    )
     if check and result.returncode != 0:
         raise _failed(cmd, cwd, result)
     return result
+
+
+async def _pump_async(stream):
+    decoder = codecs.getincrementaldecoder("utf-8")("replace")
+    parts = []
+    while True:
+        chunk = await stream.read(4096)
+        if not chunk:
+            break
+        text = decoder.decode(chunk)
+        if text:
+            parts.append(text)
+            emit(text)
+    tail = decoder.decode(b"", final=True)
+    if tail:
+        parts.append(tail)
+        emit(tail)
+    text = "".join(parts)
+    if text and not text.endswith("\n"):
+        emit("\n")
+    return text
 
 
 async def run_async(cmd, cwd=ROOT, check=True, env=None, log_cmd=True):
@@ -49,19 +109,16 @@ async def run_async(cmd, cwd=ROOT, check=True, env=None, log_cmd=True):
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.PIPE,
     )
+    stdout_task = asyncio.create_task(_pump_async(process.stdout))
+    stderr_task = asyncio.create_task(_pump_async(process.stderr))
     try:
-        stdout, stderr = await process.communicate()
+        stdout, stderr = await asyncio.gather(stdout_task, stderr_task)
     except asyncio.CancelledError:
         process.kill()
         await process.wait()
         raise
-    result = subprocess.CompletedProcess(
-        cmd,
-        process.returncode,
-        stdout.decode("utf-8", errors="replace"),
-        stderr.decode("utf-8", errors="replace"),
-    )
-    _emit_result(result)
+    returncode = await process.wait()
+    result = subprocess.CompletedProcess(cmd, returncode, stdout, stderr)
     if check and result.returncode != 0:
         raise _failed(cmd, cwd, result)
     return result

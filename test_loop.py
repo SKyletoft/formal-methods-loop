@@ -2,6 +2,8 @@ import io
 import string
 import unittest
 from contextlib import redirect_stderr
+from types import SimpleNamespace
+from unittest.mock import patch
 
 import loop
 import prompts
@@ -72,6 +74,20 @@ class ArgumentTests(unittest.TestCase):
                 with redirect_stderr(io.StringIO()):
                     with self.assertRaises(SystemExit):
                         loop.parse_args(["--jobs", value])
+
+
+class TuiSelectionTests(unittest.TestCase):
+    def test_uses_tui_only_when_stdin_and_stdout_are_ttys(self):
+        tty = SimpleNamespace(isatty=lambda: True)
+        pipe = SimpleNamespace(isatty=lambda: False)
+        cases = [(tty, tty, True), (tty, pipe, False), (pipe, tty, False)]
+        for stdin, stdout, expected in cases:
+            with self.subTest(expected=expected):
+                with (
+                    patch.object(loop.sys, "stdin", stdin),
+                    patch.object(loop.sys, "stdout", stdout),
+                ):
+                    self.assertIs(loop.use_tui(), expected)
 
 
 class PromptsSmokeTests(unittest.TestCase):

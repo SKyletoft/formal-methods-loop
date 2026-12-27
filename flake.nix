@@ -8,16 +8,19 @@
 		flake-utils.lib.eachDefaultSystem(system:
 			let
 				pkgs = import nixpkgs { inherit system; };
+				python = pkgs.python314.withPackages (ps: [ ps.textual ]);
 
-				devBuildInputs = with pkgs; [ python3 git ];
+				devBuildInputs = with pkgs; [ python git ];
 
 				sources = pkgs.lib.fileset.unions [
 					./loop.py ./config.py ./errors.py ./prompts.py ./display.py
 					./maki.py ./gitops.py ./agda.py ./checks.py ./tasks.py ./workflow.py
+					./tui.py
 				];
 				testSources = pkgs.lib.fileset.unions [
 					./test_loop.py ./test_display.py ./test_maki.py ./test_gitops.py
 					./test_agda.py ./test_checks.py ./test_tasks.py ./test_workflow.py
+					./test_tui.py
 				];
 				all = pkgs.lib.fileset.unions [ sources testSources ];
 				src = pkgs.lib.fileset.toSource { root = ./.; fileset = sources; };
@@ -25,14 +28,14 @@
 
 				loop = pkgs.writeShellApplication {
 					name = "fmloop";
-					runtimeInputs = [ pkgs.python3 pkgs.git ];
+					runtimeInputs = [ python pkgs.git ];
 					text = ''
-						exec ${pkgs.python3}/bin/python3 ${src}/loop.py "$@"
+						exec ${python}/bin/python3 ${src}/loop.py "$@"
 					'';
 				};
 
 				tests = pkgs.runCommand "fmloop-tests" {
-					nativeBuildInputs = [ pkgs.python3 ];
+					nativeBuildInputs = [ python ];
 					src = testsSrc;
 				} ''
 					cd $src
@@ -42,7 +45,7 @@
 
 				testsApp = pkgs.writeShellScriptBin "fmloop-tests" ''
 					cd ${testsSrc}
-					exec ${pkgs.python3}/bin/python3 -m unittest discover -v
+					exec ${python}/bin/python3 -m unittest discover -v
 				'';
 			in {
 				devShells.default = pkgs.mkShell {

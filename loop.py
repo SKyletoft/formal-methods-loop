@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 import argparse
+import sys
 
 import maki
 import workflow
@@ -84,9 +85,17 @@ def parse_args(argv=None):
     return parser.parse_args(argv)
 
 
+def use_tui():
+    try:
+        return sys.stdout.isatty() and sys.stdin.isatty()
+    except (AttributeError, OSError, ValueError):
+        return False
+
+
 def main(options=None):
     if options is None:
         options = parse_args()
+    max_parallel = getattr(options, "jobs", DEFAULT_JOBS)
     try:
         with maki.Maki(
             options.model,
@@ -99,10 +108,12 @@ def main(options=None):
             review_thinking=getattr(options, "review_thinking", None),
         ) as runtime:
             maki.MAKI = runtime
-            workflow.run_loop(
-                watch_input=True,
-                max_parallel=getattr(options, "jobs", DEFAULT_JOBS),
-            )
+            if use_tui():
+                import tui
+
+                tui.run(max_parallel=max_parallel)
+            else:
+                workflow.run_loop(watch_input=True, max_parallel=max_parallel)
     except OSError as error:
         fail(f"could not initialize or run the loop: {error}")
 

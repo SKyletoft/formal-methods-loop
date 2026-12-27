@@ -571,21 +571,22 @@ async def run_loop_async(watch_input=False, max_parallel=DEFAULT_JOBS):
                     mark_stopping()
                     return
                 log("idle: looking for tasks")
-                while True:
-                    try:
-                        found = await idle_tasks()
-                        break
-                    except (TaskFailure, ConnectionError) as error:
-                        if is_connection_error(error):
-                            request_stop(
-                                f"connection issue: {error}; exit requested; stopping"
-                            )
-                            mark_stopping()
-                            return
-                        log(f"idle task scan failed, retrying: {error}")
-                        if stop_requested():
-                            mark_stopping()
-                            return
+                with task_output("idle", 0):
+                    while True:
+                        try:
+                            found = await idle_tasks()
+                            break
+                        except (TaskFailure, ConnectionError) as error:
+                            if is_connection_error(error):
+                                request_stop(
+                                    f"connection issue: {error}; exit requested; stopping"
+                                )
+                                mark_stopping()
+                                return
+                            log(f"idle task scan failed, retrying: {error}")
+                            if stop_requested():
+                                mark_stopping()
+                                return
                 if stop_requested():
                     mark_stopping()
                     return
