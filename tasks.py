@@ -13,6 +13,21 @@ TASK_LINE_RE = re.compile(
     r"^\s*(?:[-*]\s*\[[ xX]\]\s+|[-*]\s+(?!\[[ xX]\]\s*$)|\d+[.)]\s+)(.+?)\s*$"
 )
 SPLIT_FLAG = "[needs to be split into smaller tasks]"
+_network_error = False
+
+
+def reset_network_error():
+    global _network_error
+    _network_error = False
+
+
+def note_network_error():
+    global _network_error
+    _network_error = True
+
+
+def network_error():
+    return _network_error
 
 
 def task_key(task):
@@ -102,6 +117,9 @@ def save_todo_safe(todo, done):
 
 
 def commit_todo(todo, done):
+    if network_error():
+        log(f"skipping {TODO.name} commit after network error; state kept on disk only")
+        return
     try:
         commit_if_staged(
             (TODO.name,),

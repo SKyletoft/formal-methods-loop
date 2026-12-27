@@ -114,6 +114,29 @@ class TodoCommitTests(unittest.TestCase):
 
             self.assertIn("could not commit", captured.getvalue())
 
+    def test_todo_commit_is_skipped_after_network_error(self):
+        with tempfile.TemporaryDirectory() as directory:
+            todo_path = Path(directory) / "todo.md"
+            commands = []
+            tasks.note_network_error()
+            try:
+                with (
+                    patch.object(tasks, "TODO", todo_path),
+                    patch.object(
+                        gitops, "git", side_effect=self.make_fake_git(commands, staged=1)
+                    ),
+                    redirect_stdout(io.StringIO()) as captured,
+                ):
+                    tasks.save_todo_safe(deque(["pending one"]), [])
+            finally:
+                tasks.reset_network_error()
+
+            self.assertFalse([cmd for cmd in commands if cmd[1] == "commit"])
+            self.assertIn(
+                "skipping todo.md commit after network error", captured.getvalue()
+            )
+            self.assertEqual(todo_path.read_text(), "# Tasks\n\n- [ ] pending one\n")
+
 
 if __name__ == "__main__":
     unittest.main()

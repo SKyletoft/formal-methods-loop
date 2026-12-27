@@ -240,9 +240,17 @@ def run(max_parallel=DEFAULT_JOBS):
     backend = TuiBackend()
     app = LoopTui(backend, max_parallel=max_parallel)
     display.set_tui_backend(backend)
+    interrupted = False
     try:
         app.run()
+    except KeyboardInterrupt:
+        interrupted = True
     finally:
         display.set_tui_backend(None)
+    if interrupted:
+        return
+    reason = workflow.close_reason(app.workflow_error)
+    if reason is not None:
+        print(reason, flush=True)
     if app.workflow_error is not None:
         raise app.workflow_error

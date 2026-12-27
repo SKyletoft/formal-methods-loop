@@ -1325,9 +1325,11 @@ class FailureHandlingTests(unittest.TestCase):
 class ConnectionIssueTests(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
         workflow.reset_stop()
+        tasks.reset_network_error()
 
     def tearDown(self):
         workflow.reset_stop()
+        tasks.reset_network_error()
 
     async def test_idle_connection_failure_exits_without_retrying(self):
         captured = io.StringIO()
@@ -1369,6 +1371,30 @@ class ConnectionIssueTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(workflow.stop_requested())
         revert.assert_called_once_with("task", "master")
         self.assertEqual(list(todo), ["task"])
+
+    async def test_connection_error_in_task_skips_todo_commit(self):
+        todo = deque(["task"])
+        done = []
+        captured = io.StringIO()
+        with (
+            patch.object(workflow, "current_branch", return_value="master"),
+            patch.object(workflow, "load_todo", return_value=(todo, done)),
+            patch.object(tasks, "save_todo"),
+            patch.object(tasks, "commit_if_staged") as commit,
+            patch.object(workflow, "check_base_branch"),
+            patch.object(
+                workflow,
+                "run_task",
+                side_effect=ConnectionRefusedError("refused"),
+            ),
+            patch.object(workflow, "revert_task_worktree"),
+            patch.object(workflow, "idle_tasks", return_value=[]),
+            redirect_stdout(captured),
+        ):
+            await workflow.run_loop_async(max_parallel=1)
+        self.assertTrue(tasks.network_error())
+        self.assertIn("skipping todo.md commit after network error", captured.getvalue())
+        self.assertEqual(commit.call_count, 1)
 
     async def test_connection_failure_waits_for_running_tasks_before_exiting(self):
         todo = deque(["bad", "good"])
@@ -1547,6 +1573,33 @@ class ParallelTests(unittest.IsolatedAsyncioTestCase):
             await loop_task
         self.assertIn("exit requested; stopping", before_release)
         self.assertEqual(done, ["one"])
+
+
+class CloseReasonTests(unittest.TestCase):
+    def setUp(self):
+        workflow.reset_stop()
+
+    def tearDown(self):
+        workflow.reset_stop()
+
+    def test_reports_stop_message_for_non_manual_stop(self):
+        workflow.request_stop("connection issue: refused")
+        self.assertEqual(workflow.close_reason(), "connection issue: refused")
+
+    def test_is_none_for_manual_stop(self):
+        workflow.request_stop()
+        self.assertIsNone(workflow.close_reason())
+
+    def test_reports_no_tasks_remaining_when_not_stopped(self):
+        self.assertEqual(workflow.close_reason(), "no tasks remaining")
+
+    def test_formats_full_traceback_for_exception(self):
+        try:
+            raise ValueError("boom")
+        except ValueError as error:
+            reason = workflow.close_reason(error)
+        self.assertIn("Traceback", reason)
+        self.assertIn("ValueError: boom", reason)
 
 
 if __name__ == "__main__":

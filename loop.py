@@ -82,10 +82,20 @@ def parse_args(argv=None):
         metavar="N",
         help=f"maximum number of tasks to run in parallel (default: {DEFAULT_JOBS})",
     )
+    parser.add_argument(
+        "--no-tui",
+        action="store_true",
+        help=(
+            "run without the interactive TUI (also used automatically when "
+            "stdin or stdout is not a terminal)"
+        ),
+    )
     return parser.parse_args(argv)
 
 
-def use_tui():
+def use_tui(no_tui=False):
+    if no_tui:
+        return False
     try:
         return sys.stdout.isatty() and sys.stdin.isatty()
     except (AttributeError, OSError, ValueError):
@@ -108,7 +118,7 @@ def main(options=None):
             review_thinking=getattr(options, "review_thinking", None),
         ) as runtime:
             maki.MAKI = runtime
-            if use_tui():
+            if use_tui(getattr(options, "no_tui", False)):
                 import tui
 
                 tui.run(max_parallel=max_parallel)

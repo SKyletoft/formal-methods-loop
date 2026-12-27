@@ -63,6 +63,10 @@ class ArgumentTests(unittest.TestCase):
     def test_defaults_to_three_parallel_tasks(self):
         self.assertEqual(loop.parse_args([]).jobs, 3)
 
+    def test_no_tui_flag_defaults_to_false(self):
+        self.assertFalse(loop.parse_args([]).no_tui)
+        self.assertTrue(loop.parse_args(["--no-tui"]).no_tui)
+
     def test_parses_parallel_job_count(self):
         self.assertEqual(loop.parse_args(["--jobs", "5"]).jobs, 5)
         self.assertEqual(loop.parse_args(["-j", "2"]).jobs, 2)
@@ -88,6 +92,15 @@ class TuiSelectionTests(unittest.TestCase):
                     patch.object(loop.sys, "stdout", stdout),
                 ):
                     self.assertIs(loop.use_tui(), expected)
+
+    def test_no_tui_flag_disables_tui_even_with_ttys(self):
+        tty = SimpleNamespace(isatty=lambda: True)
+        with (
+            patch.object(loop.sys, "stdin", tty),
+            patch.object(loop.sys, "stdout", tty),
+        ):
+            self.assertFalse(loop.use_tui(True))
+            self.assertTrue(loop.use_tui(False))
 
 
 class PromptsSmokeTests(unittest.TestCase):

@@ -1,11 +1,13 @@
 import asyncio
+import io
 import queue
 import unittest
-from contextlib import suppress
+from contextlib import redirect_stdout, suppress
 from unittest.mock import patch
 
 import display
 import tui
+import workflow
 
 
 def drain(backend):
@@ -154,6 +156,66 @@ class TuiAppTests(unittest.IsolatedAsyncioTestCase):
                         self.assertTrue(app._exiting)
         finally:
             display.set_tui_backend(None)
+
+
+class TuiRunCloseReasonTests(unittest.TestCase):
+    def setUp(self):
+        workflow.reset_stop()
+
+    def tearDown(self):
+        workflow.reset_stop()
+
+    def test_run_prints_stop_message_after_tui_exits(self):
+        captured = io.StringIO()
+        workflow.request_stop("connection issue: refused; stopping")
+        with (
+            patch.object(tui.LoopTui, "run", return_value=None),
+            redirect_stdout(captured),
+        ):
+            tui.run(max_parallel=1)
+        self.assertIn("connection issue: refused; stopping", captured.getvalue())
+
+    def test_run_prints_nothing_for_manual_stop(self):
+        captured = io.StringIO()
+        workflow.request_stop()
+        with (
+            patch.object(tui.LoopTui, "run", return_value=None),
+            redirect_stdout(captured),
+        ):
+            tui.run(max_parallel=1)
+        self.assertEqual(captured.getvalue(), "")
+
+    def test_run_prints_nothing_for_interrupt(self):
+        captured = io.StringIO()
+
+        def interrupted_run(self):
+            raise KeyboardInterrupt
+
+        with (
+            patch.object(tui.LoopTui, "run", interrupted_run),
+            redirect_stdout(captured),
+        ):
+            tui.run(max_parallel=1)
+        self.assertEqual(captured.getvalue(), "")
+
+    def test_run_prints_full_error_and_reraises_it(self):
+        captured = io.StringIO()
+
+        def failing_run(self):
+            try:
+                raise RuntimeError("boom")
+            except RuntimeError as error:
+                self.workflow_error = error
+
+        with (
+            patch.object(tui.LoopTui, "run", failing_run),
+            redirect_stdout(captured),
+        ):
+            with self.assertRaises(RuntimeError):
+                tui.run(max_parallel=1)
+        output = captured.getvalue()
+        self.assertIn("Traceback", output)
+        self.assertIn("RuntimeError: boom", output)
 
 
 if __name__ == "__main__":

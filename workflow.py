@@ -2,6 +2,7 @@ import asyncio
 import re
 import sys
 import threading
+import traceback
 import uuid
 from contextlib import asynccontextmanager, suppress
 from functools import partial
@@ -46,7 +47,9 @@ from tasks import (
     load_todo,
     mark_for_split,
     needs_split,
+    note_network_error,
     parse_task_lines,
+    reset_network_error,
     save_todo_safe,
     task_key,
 )
@@ -90,6 +93,19 @@ def stop_requested():
 
 def stop_message():
     return _STOP_MESSAGE
+
+
+def close_reason(error=None):
+    if error is not None:
+        return "".join(
+            traceback.format_exception(type(error), error, error.__traceback__)
+        ).rstrip()
+    message = stop_message()
+    if message:
+        return message
+    if stop_requested():
+        return None
+    return "no tasks remaining"
 
 
 def notify_stop():
@@ -497,6 +513,7 @@ async def _run_job(task, base_branch, todo, seen, done, state_lock, color_index)
         except (TaskFailure, ConnectionError) as error:
             log(f"task failed: {error}")
             if is_connection_error(error):
+                note_network_error()
                 request_stop(
                     f"connection issue: {error}; "
                     "exit requested; stopping after current tasks"
@@ -514,6 +531,7 @@ async def _run_job(task, base_branch, todo, seen, done, state_lock, color_index)
                         children = await triage_task(mark_for_split(task))
                     except (TaskFailure, ConnectionError) as split_error:
                         if is_connection_error(split_error):
+                            note_network_error()
                             request_stop(
                                 f"connection issue: {split_error}; "
                                 "exit requested; stopping after current tasks"
@@ -558,6 +576,7 @@ async def run_loop_async(watch_input=False, max_parallel=DEFAULT_JOBS):
         raise ValueError("max_parallel must be at least 1")
     reset_session_stats()
     reset_stop()
+    reset_network_error()
     state_lock = asyncio.Lock()
     running = {}
     stopping = False
@@ -616,6 +635,7 @@ async def run_loop_async(watch_input=False, max_parallel=DEFAULT_JOBS):
                             break
                         except (TaskFailure, ConnectionError) as error:
                             if is_connection_error(error):
+                                note_network_error()
                                 request_stop(
                                     f"connection issue: {error}; exit requested; stopping"
                                 )
