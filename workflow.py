@@ -55,6 +55,11 @@ _STOP_REQUESTED = False
 _STOP_MESSAGE = None
 _STOP_NOTIFY = None
 STATUS_INTERVAL = 1.0
+POINTLESS = "pointless"
+ALREADY_IMPLEMENTED = "already_implemented"
+ALREADY_IMPLEMENTED_RE = re.compile(
+    r"^\s*ALREADY[_ ]IMPLEMENTED\b", re.IGNORECASE
+)
 
 
 @asynccontextmanager
@@ -215,8 +220,12 @@ async def triage_task(task):
             else:
                 prompt += prompts.TRIAGE_REVISE.format(previous=previous)
         answer = (await maki_plan(prompt, role="review")).strip()
-        if not split_required and re.fullmatch(r"yes[.!]?", answer, re.IGNORECASE):
-            return None
+        if not split_required:
+            if re.fullmatch(r"yes[.!]?", answer, re.IGNORECASE):
+                return None
+            if re.match(r"pointless\b", answer, re.IGNORECASE):
+                log(f"pointless task filtered out: {task}")
+                return POINTLESS
         children = parse_task_lines(answer)
         if children:
             return children
@@ -242,6 +251,7 @@ async def execute_and_review(
     feedback = ""
     limit = MAX_ATTEMPTS
     extra_granted = False
+    already_implemented = False
     attempt = 0
     while attempt < limit:
         attempt += 1
@@ -262,6 +272,10 @@ async def execute_and_review(
             output = await maki_execute(prompt, worktree, **session)
         if output.upper().startswith("SPEC_FIX"):
             raise SpecFix(output)
+        if expect_failing_tests and ALREADY_IMPLEMENTED_RE.match(output):
+            if not already_implemented:
+                log(f"{label}: functionality already implemented; skipping implementation")
+            already_implemented = True
         rejected = False
         if check_proofs:
             changed = await asyncio.to_thread(changed_agda_files, worktree)
@@ -276,7 +290,9 @@ async def execute_and_review(
                 rejected = True
         if not rejected:
             violations = await asyncio.to_thread(
-                static_check_violations, worktree, expect_failing_tests
+                static_check_violations,
+                worktree,
+                expect_failing_tests and not already_implemented,
             )
             if violations:
                 feedback = prompts.STATIC_CHECK_FAILED.format(
@@ -286,7 +302,10 @@ async def execute_and_review(
                 rejected = True
         if not rejected:
             before = await asyncio.to_thread(snapshot_worktree, worktree)
-            review = await maki_check(review_prompt + feedback, worktree)
+            review_input = review_prompt + feedback
+            if already_implemented:
+                review_input += prompts.ALREADY_IMPLEMENTED_REVIEW
+            review = await maki_check(review_input, worktree)
             verdict = await ask_decision(
                 prompts.REVIEW_STATE.format(
                     task=task, plan=plan, review=review, accept_question=accept_question
@@ -299,7 +318,7 @@ async def execute_and_review(
             await asyncio.to_thread(ensure_worktree_unchanged, worktree, before, label)
             if verdict == "accept":
                 record_submission_ok()
-                return
+                return ALREADY_IMPLEMENTED if already_implemented else None
             feedback = prompts.REVIEW_FEEDBACK.format(review=review)
             log(f"{label}: rejected")
         retry = attempt < limit
@@ -396,6 +415,12 @@ async def finalize(task, worktree, branch, base_branch, todo, done, lock=None):
 async def run_task(task, base_branch, todo, seen, done, lock=None):
     with task_stage("triage"):
         children = await triage_task(task)
+        if children == POINTLESS:
+            log(f"skipping pointless task: {task}")
+            async with _locked(lock):
+                done.append(task)
+                await asyncio.to_thread(save_todo_safe, todo, done)
+            return True
         if children is not None:
             async with _locked(lock):
                 added = enqueue_tasks(children, todo, seen, front=True)
@@ -429,7 +454,7 @@ async def run_task(task, base_branch, todo, seen, done, lock=None):
         log("plan and implementation use different backends; not forking exploration session")
         fork_id = None
     with task_stage("tests/proofs"):
-        await execute_and_review(
+        tests_result = await execute_and_review(
             task,
             plan,
             worktree,
@@ -443,20 +468,23 @@ async def run_task(task, base_branch, todo, seen, done, lock=None):
             expect_failing_tests=True,
             exploration_id=fork_id,
         )
-    with task_stage("implementation"):
-        await execute_and_review(
-            task,
-            plan,
-            worktree,
-            "implementation",
-            prompts.IMPL_EXECUTE.format(task=task, plan=plan, spec=prompts.SPEC_RULE),
-            prompts.IMPL_REVIEW.format(
-                task=task, plan=plan, review_rule=prompts.REVIEW_RULE
-            ),
-            prompts.IMPL_ACCEPT,
-            first_attempt_thinking="low",
-            exploration_id=fork_id,
-        )
+    if tests_result == ALREADY_IMPLEMENTED:
+        log("functionality already implemented; skipping implementation stage")
+    else:
+        with task_stage("implementation"):
+            await execute_and_review(
+                task,
+                plan,
+                worktree,
+                "implementation",
+                prompts.IMPL_EXECUTE.format(task=task, plan=plan, spec=prompts.SPEC_RULE),
+                prompts.IMPL_REVIEW.format(
+                    task=task, plan=plan, review_rule=prompts.REVIEW_RULE
+                ),
+                prompts.IMPL_ACCEPT,
+                first_attempt_thinking="low",
+                exploration_id=fork_id,
+            )
     with task_stage("finalize"):
         await finalize(task, worktree, branch, base_branch, todo, done, lock)
     return True

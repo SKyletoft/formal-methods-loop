@@ -63,6 +63,13 @@ class TriageTests(unittest.IsolatedAsyncioTestCase):
                 )
         self.assertEqual(maki_plan.call_count, workflow.MAX_ATTEMPTS)
 
+    async def test_triage_filters_pointless_read_only_task(self):
+        with patch.object(workflow, "maki_plan", return_value="pointless") as maki_plan:
+            with redirect_stdout(io.StringIO()):
+                self.assertEqual(await workflow.triage_task("read the spec"), workflow.POINTLESS)
+        self.assertIn("pointless", maki_plan.call_args.args[0])
+        self.assertIn("read anything", maki_plan.call_args.args[0])
+
 
 class LoopTests(unittest.TestCase):
     def test_triage_without_subtasks_moves_task_to_back_of_queue(self):
@@ -538,6 +545,43 @@ class ExecuteAndReviewTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(check.call_count, 3)
         self.assertIn("not sure", check.call_args_list[2].args[0])
 
+    async def test_already_implemented_allows_passing_tests_and_skips_impl(self):
+        with tempfile.TemporaryDirectory() as directory:
+            worktree = Path(directory)
+            with (
+                patch.object(
+                    workflow,
+                    "maki_execute",
+                    return_value="ALREADY_IMPLEMENTED: the behavior exists",
+                ),
+                patch.object(
+                    workflow, "static_check_violations", return_value=[]
+                ) as static_checks,
+                patch.object(workflow, "changed_agda_files", return_value=[]),
+                patch.object(workflow, "proof_spec_violations", return_value=[]),
+                patch.object(workflow, "snapshot_worktree", return_value=("", {})),
+                patch.object(workflow, "ensure_worktree_unchanged"),
+                patch.object(
+                    workflow, "maki_check", side_effect=["looks good", "accept"]
+                ) as check,
+                redirect_stdout(io.StringIO()),
+            ):
+                result = await workflow.execute_and_review(
+                    "task",
+                    "plan",
+                    worktree,
+                    "tests/proofs",
+                    "exec prompt",
+                    "review prompt",
+                    "accept?",
+                    check_proofs=True,
+                    expect_failing_tests=True,
+                )
+
+        self.assertEqual(result, workflow.ALREADY_IMPLEMENTED)
+        self.assertFalse(static_checks.call_args.args[1])
+        self.assertIn("already implemented", check.call_args_list[0].args[0])
+
     async def test_first_attempt_forks_exploration_session(self):
         with tempfile.TemporaryDirectory() as directory:
             with (
@@ -898,6 +942,43 @@ class RunTaskTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([name for name, _ in events], ["docs", "explore"])
         self.assertEqual(events[0][1], Path("/tmp/worktree"))
         self.assertEqual(events[1][1], Path("/tmp/worktree"))
+
+    async def test_pointless_task_is_marked_done_without_running_stages(self):
+        todo = deque(["task"])
+        done = []
+        with (
+            patch.object(workflow, "triage_task", return_value=workflow.POINTLESS),
+            patch.object(workflow, "ensure_worktree") as ensure,
+            patch.object(workflow, "save_todo_safe") as save,
+            redirect_stdout(io.StringIO()),
+        ):
+            completed = await workflow.run_task("task", "master", todo, set(), done)
+
+        self.assertTrue(completed)
+        self.assertEqual(done, ["task"])
+        save.assert_called_once()
+        ensure.assert_not_called()
+
+    async def test_already_implemented_tests_skip_implementation_stage(self):
+        with (
+            patch.object(workflow, "triage_task", return_value=None),
+            patch.object(workflow, "maki_plan", return_value=""),
+            patch.object(workflow, "ensure_worktree", return_value=(Path("/tmp"), "branch")),
+            patch.object(workflow, "cargo_docs"),
+            patch.object(workflow, "plan_task", return_value="plan"),
+            patch.object(
+                workflow,
+                "execute_and_review",
+                return_value=workflow.ALREADY_IMPLEMENTED,
+            ) as execute,
+            patch.object(workflow, "finalize") as finalize,
+            redirect_stdout(io.StringIO()),
+        ):
+            await workflow.run_task("task", "master", deque(), set(), [])
+
+        self.assertEqual(execute.call_count, 1)
+        self.assertEqual(execute.call_args.args[3], "tests/proofs")
+        self.assertEqual(finalize.call_count, 1)
 
     async def test_run_job_marks_task_as_running(self):
         statuses = []

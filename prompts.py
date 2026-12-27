@@ -39,13 +39,16 @@ _SPLIT_RULE = (
     "task or on any other subtask."
 )
 TRIAGE = (
-    "Task: {task}\nIs this task reasonable in size? Reply only 'yes' or "
-    "divide it into smaller subtasks, one per line, formatted as "
-    "'- [ ] <title>'." + _SPLIT_RULE
+    "Task: {task}\nFirst quickly check whether this is a pointless task that "
+    "only asks to read anything and needs no code, test, or doc changes. "
+    "If so, reply only 'pointless'. Otherwise, is this task reasonable in "
+    "size? Reply only 'yes' or divide it into smaller subtasks, one per "
+    "line, formatted as '- [ ] <title>'." + _SPLIT_RULE
 )
 TRIAGE_REVISE = (
-    "\n\nYour previous response was not usable. Reply only with 'yes' or "
-    "'- [ ] <title>' lines." + _SPLIT_RULE + "\n\nPrevious response:\n{previous}"
+    "\n\nYour previous response was not usable. Reply only with "
+    "'pointless', 'yes', or '- [ ] <title>' lines."
+    + _SPLIT_RULE + "\n\nPrevious response:\n{previous}"
 )
 TRIAGE_SPLIT = (
     "Task: {task}\nThis task has failed repeatedly and must be split into "
@@ -85,6 +88,11 @@ REVIEW_STATE = (
     "Task:\n{task}\n\nPlan:\n{plan}\n\nReview:\n{review}\n\n{accept_question} "
     "Reply only with 'accept' or 'reject'."
 )
+ALREADY_IMPLEMENTED_REVIEW = (
+    "\n\nThe executor reported that the functionality was already implemented, "
+    "so the tests are expected to pass and the implementation stage will be "
+    "skipped."
+)
 RETRY_STATE = (
     "Task:\n{task}\n\nPlan:\n{plan}\n\n"
     "The {label} was rejected {attempts} times. Latest feedback:\n{feedback}\n\n"
@@ -117,18 +125,20 @@ TESTS_EXECUTE = (
     "spec are only allowed as helpers used by such proofs. Do not implement "
     "production code: stub any new production functions or types so the "
     "tests compile, but leave their behaviour unimplemented and the tests "
-    "failing for the implementation stage. Use the Nix devShell for commands. "
-    "{spec} If a required property cannot be proved, start your reply with "
-    "SPEC_FIX and explain the problem and the spec fix needed. Reply done "
-    "when complete."
+    "failing for the implementation stage. If the functionality is already "
+    "implemented and the tests already pass, leave production code unchanged "
+    "and start your reply with ALREADY_IMPLEMENTED. Use the Nix devShell for "
+    "commands. {spec} If a required property cannot be proved, start your "
+    "reply with SPEC_FIX and explain the problem and the spec fix needed. "
+    "Reply done when complete."
 )
 TESTS_REVIEW = (
     "Task: {task}\nPlan:\n{plan}\n\n{review_rule}\n\n"
-    "The tests have been mechanically accepted as the red phase of"
-    "TDD. Focus on spec fidelity and alignment: reject if the tests"
-    "and proofs do not align with the task goal or spec, if proofs and"
-    "property tests do not check the same thing, if any proof is"
-    "unrelated or useless, or if a required property is unproved."
+    "The tests have been mechanically accepted as the red phase of "
+    "TDD. Focus on spec fidelity and alignment: reject if the tests "
+    "and proofs do not align with the task goal or spec, if proofs and "
+    "property tests do not check the same thing, if any proof is "
+    "unrelated or useless, or if a required property is unproved. "
     "Do not modify files. {spec}"
 )
 TESTS_ACCEPT = "Should these tests and proofs be accepted?"
