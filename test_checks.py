@@ -113,6 +113,7 @@ class StaticCheckTests(unittest.TestCase):
         )
         self.assertEqual(len(violations), 1)
         self.assertIn("must leave failing tests", violations[0])
+        self.assertIn("ALREADY_IMPLEMENTED", violations[0])
 
     def test_tests_stage_rejects_compile_failure(self):
         worktree = self.make_worktree()

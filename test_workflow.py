@@ -582,6 +582,50 @@ class ExecuteAndReviewTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(static_checks.call_args.args[1])
         self.assertIn("already implemented", check.call_args_list[0].args[0])
 
+    async def test_deviant_already_implemented_markers_are_detected(self):
+        deviant_replies = [
+            "ALREADY_IMPLEMENTED",
+            "**ALREADY_IMPLEMENTED**",
+            "`ALREADY_IMPLEMENTED`",
+            "done\n\nALREADY_IMPLEMENTED",
+            "done\n\n**ALREADY_IMPLEMENTED**",
+            "I checked the tests: they cover the decoder. ALREADY_IMPLEMENTED",
+            "- ALREADY_IMPLEMENTED",
+            "✅ ALREADY_IMPLEMENTED",
+            "ALREADY-IMPLEMENTED",
+            "ALREADY IMPLEMENTED",
+        ]
+        for reply in deviant_replies:
+            with self.subTest(reply=reply):
+                with tempfile.TemporaryDirectory() as directory:
+                    with (
+                        patch.object(workflow, "maki_execute", return_value=reply),
+                        patch.object(
+                            workflow, "static_check_violations", return_value=[]
+                        ) as static_checks,
+                        patch.object(workflow, "changed_agda_files", return_value=[]),
+                        patch.object(workflow, "proof_spec_violations", return_value=[]),
+                        patch.object(workflow, "snapshot_worktree", return_value=("", {})),
+                        patch.object(workflow, "ensure_worktree_unchanged"),
+                        patch.object(
+                            workflow, "maki_check", side_effect=["looks good", "accept"]
+                        ),
+                        redirect_stdout(io.StringIO()),
+                    ):
+                        result = await workflow.execute_and_review(
+                            "task",
+                            "plan",
+                            Path(directory),
+                            "tests/proofs",
+                            "exec prompt",
+                            "review prompt",
+                            "accept?",
+                            check_proofs=True,
+                            expect_failing_tests=True,
+                        )
+                self.assertEqual(result, workflow.ALREADY_IMPLEMENTED)
+                self.assertFalse(static_checks.call_args.args[1])
+
     async def test_first_attempt_forks_exploration_session(self):
         with tempfile.TemporaryDirectory() as directory:
             with (
@@ -605,6 +649,24 @@ class ExecuteAndReviewTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("resume", first.kwargs)
         self.assertEqual(second.kwargs["session_id"], first.kwargs["fork_id"])
         self.assertTrue(second.kwargs["resume"])
+
+
+class AlreadyImplementedMarkerTests(unittest.TestCase):
+    def test_prose_mention_is_not_a_marker(self):
+        self.assertIsNone(
+            workflow.ALREADY_IMPLEMENTED_RE.search(
+                "The decoder is already implemented in the stub."
+            )
+        )
+        self.assertIsNone(workflow.ALREADY_IMPLEMENTED_RE.search("done"))
+
+    def test_space_form_only_matches_at_reply_start(self):
+        self.assertIsNotNone(
+            workflow.ALREADY_IMPLEMENTED_RE.search("* ALREADY IMPLEMENTED")
+        )
+        self.assertIsNone(
+            workflow.ALREADY_IMPLEMENTED_RE.search("done\n\nALREADY IMPLEMENTED")
+        )
 
 
 class PlanTaskTests(unittest.IsolatedAsyncioTestCase):

@@ -61,7 +61,8 @@ STATUS_INTERVAL = 1.0
 POINTLESS = "pointless"
 ALREADY_IMPLEMENTED = "already_implemented"
 ALREADY_IMPLEMENTED_RE = re.compile(
-    r"^\s*ALREADY[_ ]IMPLEMENTED\b", re.IGNORECASE
+    r"(?:^\s*[\s`*_>-]*ALREADY IMPLEMENTED\b|ALREADY[_-]IMPLEMENTED\b)",
+    re.IGNORECASE,
 )
 
 
@@ -288,7 +289,7 @@ async def execute_and_review(
             output = await maki_execute(prompt, worktree, **session)
         if output.upper().startswith("SPEC_FIX"):
             raise SpecFix(output)
-        if expect_failing_tests and ALREADY_IMPLEMENTED_RE.match(output):
+        if expect_failing_tests and ALREADY_IMPLEMENTED_RE.search(output):
             if not already_implemented:
                 log(f"{label}: functionality already implemented; skipping implementation")
             already_implemented = True

@@ -67,7 +67,8 @@ def _rust_violations(worktree, manifest, expect_failing_tests):
             if test_result.returncode == 0:
                 violations.append(
                     "cargo test passed; tests/proofs stage must leave failing tests "
-                    "for implementation"
+                    "for implementation; if the functionality is already implemented and "
+                    "the tests pass, start your reply with ALREADY_IMPLEMENTED"
                 )
             elif "test result: FAILED" not in _output(test_result):
                 violations.append(
