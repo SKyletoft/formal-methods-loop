@@ -36,15 +36,14 @@ class SessionStatsTests(unittest.TestCase):
             display.record_reject(retry=True)
             display.record_reject(retry=False)
             status = display.session_status()
-        self.assertRegex(status, r"^time=\d{2}:\d{2}:\d{2} ")
-        self.assertIn("elapsed=0:01:01", status)
-        self.assertIn("submissions_ok=2", status)
-        self.assertIn("completed_tasks=1", status)
-        self.assertNotIn("pass=", status)
-        self.assertIn("reject_retry=1", status)
-        self.assertIn("reject_aborted=1", status)
-        self.assertNotIn("reject=", status)
+        self.assertRegex(status, r"^time=\d{2}:\d{2}:\d{2} elapsed=0:01:01 ")
         self.assertIn("running=0", status)
+        self.assertLess(status.index("running=0"), status.index("completed_tasks=1"))
+        self.assertLess(status.index("completed_tasks=1"), status.index("submissions_ok=2"))
+        self.assertLess(status.index("submissions_ok=2"), status.index("reject_retry=1"))
+        self.assertLess(status.index("reject_retry=1"), status.index("reject_aborted=1"))
+        self.assertNotIn("pass=", status)
+        self.assertNotIn("reject=", status)
 
     def test_log_session_status_prints_without_newline_and_clears(self):
         with (

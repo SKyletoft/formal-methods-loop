@@ -241,16 +241,18 @@ def session_status():
     parts = [
         f"time={timestamp()}",
         f"elapsed={hours}:{minutes:02d}:{seconds:02d}",
-        f"submissions_ok={SESSION_SUBMISSIONS_OK}",
-        f"completed_tasks={SESSION_COMPLETED_TASKS}",
-        f"reject_retry={SESSION_REJECTS_RETRY}",
-        f"reject_aborted={SESSION_REJECTS_ABORTED}",
         f"running={RUNNING_TASKS}",
     ]
     for stage in STAGE_ORDER:
         count = STAGE_COUNTS[stage]
         if count:
             parts.append(f"{stage}={count}")
+    parts.extend([
+        f"completed_tasks={SESSION_COMPLETED_TASKS}",
+        f"submissions_ok={SESSION_SUBMISSIONS_OK}",
+        f"reject_retry={SESSION_REJECTS_RETRY}",
+        f"reject_aborted={SESSION_REJECTS_ABORTED}",
+    ])
     return " ".join(parts)
 
 
