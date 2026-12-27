@@ -145,7 +145,7 @@ IMPL_REVIEW = (
     "Review this diff for anything really stupid or ugly "
     "(performance issues, unidiomatic code...). "
     "Reject if it has changed the tests or proofs. "
-    "Reject if it has diverged from the plan. "
+    "Reject if it has diverged from the plan. Code snippets don't have to match."
     "Do not modify files."
 )
 IMPL_ACCEPT = "Should this implementation be accepted?"
