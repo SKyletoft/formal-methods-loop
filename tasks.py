@@ -10,7 +10,12 @@ from errors import TaskFailure
 from gitops import commit_if_staged, loop_trailer
 
 TASK_LINE_RE = re.compile(
-    r"^\s*(?:[-*]\s*\[[ xX]\]\s+|[-*]\s+(?!\[[ xX]\]\s*$)|\d+[.)]\s+)(.+?)\s*$"
+    r"^\s*(?:>+\s*)*(?:[*_]+\s*)?"
+    r"(?:[-*]\s*\[[ xX]\]\s+"
+    r"|\[[ xX]\]\s+"
+    r"|[-*]\s+(?!\[[ xX]\]\s*$)"
+    r"|\d+[.)]\s+)"
+    r"(.+?)\s*$"
 )
 SPLIT_FLAG = "[needs to be split into smaller tasks]"
 _network_error = False
@@ -51,12 +56,26 @@ def task_slug(task):
     return f"{slug}-{digest}"
 
 
+def _clean_task_title(text):
+    """Strip markdown emphasis, inline code, and checkbox markers from a title."""
+    text = text.strip()
+    while text:
+        cleaned = re.sub(r"^\[[ xX]\]\s*", "", text)
+        cleaned = re.sub(r"^[*_`]+\s*", "", cleaned)
+        cleaned = re.sub(r"\s*[*_`]+$", "", cleaned)
+        cleaned = cleaned.strip()
+        if cleaned == text:
+            break
+        text = cleaned
+    return text
+
+
 def parse_task_lines(text):
     tasks = []
     for raw in text.splitlines():
         match = TASK_LINE_RE.match(raw)
         if match:
-            task = match.group(1).strip()
+            task = _clean_task_title(match.group(1))
             if task:
                 tasks.append(task)
     return tasks

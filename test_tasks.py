@@ -20,6 +20,35 @@ class TaskParsingTests(unittest.TestCase):
     def test_ignores_empty_list_items(self):
         self.assertEqual(tasks.parse_task_lines("- [ ]\n- [ ]   \nplain text\n"), [])
 
+    def test_parses_markdown_tolerant_task_lines(self):
+        text = (
+            "> - [ ] quoted task\n"
+            "**[ ] bold checkbox**\n"
+            "- **[ ] bold in bullet**\n"
+            "- [ ] `code title`\n"
+            "1) numbered\n"
+            "2. also numbered\n"
+        )
+        self.assertEqual(
+            tasks.parse_task_lines(text),
+            [
+                "quoted task",
+                "bold checkbox",
+                "bold in bullet",
+                "code title",
+                "numbered",
+                "also numbered",
+            ],
+        )
+
+    def test_strips_markdown_from_captured_titles(self):
+        self.assertEqual(tasks.parse_task_lines("- **Add decoder**"), ["Add decoder"])
+        self.assertEqual(tasks.parse_task_lines("- [ ] `decode`"), ["decode"])
+        self.assertEqual(tasks.parse_task_lines("**[ ] Add decoder**"), ["Add decoder"])
+
+    def test_title_that_is_only_markdown_is_skipped(self):
+        self.assertEqual(tasks.parse_task_lines("- [ ] **"), [])
+
     def test_task_key_normalizes_whitespace_and_case(self):
         self.assertEqual(tasks.task_key("  Add   X "), tasks.task_key("add x"))
 

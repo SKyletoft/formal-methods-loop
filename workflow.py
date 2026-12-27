@@ -11,7 +11,7 @@ import maki
 import prompts
 from agda import changed_agda_files, proof_spec_violations
 from checks import static_check_violations
-from config import DEFAULT_JOBS, EXTRA_ATTEMPTS, MAX_ATTEMPTS, ROOT
+from config import DEFAULT_JOBS, EXTRA_ATTEMPTS, MAX_ATTEMPTS, MAX_TRIAGE_FAILURES, ROOT
 from display import (
     log,
     log_session_status,
@@ -57,6 +57,7 @@ from tasks import (
 _STOP_REQUESTED = False
 _STOP_MESSAGE = None
 _STOP_NOTIFY = None
+_TRIAGE_FAILURES = {}
 STATUS_INTERVAL = 1.0
 POINTLESS = "pointless"
 ALREADY_IMPLEMENTED = "already_implemented"
@@ -64,6 +65,50 @@ ALREADY_IMPLEMENTED_RE = re.compile(
     r"(?:^\s*[\s`*_>-]*ALREADY IMPLEMENTED\b|ALREADY[_-]IMPLEMENTED\b)",
     re.IGNORECASE,
 )
+_DECISION_NOISE = r"[\s`*_>#\-]*"
+_DECISION_BOUNDARY = r"(?:^|(?<=[\s`*_>])|(?<=[.!?])|(?<=[\n]))"
+POINTLESS_RE = re.compile(r"(?<![\w])pointless\b", re.IGNORECASE)
+SPEC_FIX_RE = re.compile(
+    rf"(?<![\w])SPEC_FIX\b|^\s*{_DECISION_NOISE}SPEC[- ]FIX\b",
+    re.IGNORECASE | re.MULTILINE,
+)
+
+
+def _verdict(answer, word):
+    """True if the reply's verdict is `word`, ignoring narration and markdown."""
+    token = re.escape(word)
+    whole = rf"{_DECISION_NOISE}{token}{_DECISION_NOISE}[.]?"
+    if re.fullmatch(whole, answer.strip(), re.IGNORECASE):
+        return True
+    lines = [line.strip() for line in answer.splitlines() if line.strip()]
+    if lines and re.fullmatch(whole, lines[0], re.IGNORECASE):
+        return True
+    return bool(
+        re.search(
+            rf"{_DECISION_BOUNDARY}{token}{_DECISION_NOISE}[.]?$",
+            answer.rstrip(),
+            re.IGNORECASE,
+        )
+    )
+
+
+def _pointless(answer):
+    """True if the reply's verdict is `pointless`, ignoring narration."""
+    text = answer.strip()
+    if re.fullmatch(
+        rf"{_DECISION_NOISE}pointless{_DECISION_NOISE}[.]?", text, re.IGNORECASE
+    ):
+        return True
+    first = re.split(r"[\s`*_>.:,-]+", text.strip("`*_ ").strip(), maxsplit=1)[0]
+    if first.lower() == "pointless":
+        return True
+    return bool(
+        re.search(
+            rf"(?:^|(?<=[.!?:])|(?<=[\n]))\s*{_DECISION_NOISE}pointless{_DECISION_NOISE}[.]?$",
+            text,
+            re.IGNORECASE,
+        )
+    )
 
 
 @asynccontextmanager
@@ -79,6 +124,10 @@ def reset_stop():
     global _STOP_REQUESTED, _STOP_MESSAGE
     _STOP_REQUESTED = False
     _STOP_MESSAGE = None
+
+
+def reset_triage_failures():
+    _TRIAGE_FAILURES.clear()
 
 
 def request_stop(message=None):
@@ -149,9 +198,9 @@ async def ask_decision(prompt, ask, cwd, accept, reject):
                 previous=previous, accept=accept, reject=reject
             )
         answer = (await ask(question, cwd)).strip()
-        if re.fullmatch(rf"{re.escape(accept)}[.!]?", answer, re.IGNORECASE):
+        if _verdict(answer, accept):
             return accept
-        if re.fullmatch(rf"{re.escape(reject)}[.!]?", answer, re.IGNORECASE):
+        if _verdict(answer, reject):
             return reject
         previous = answer
         log(f"decision response unclear ({attempt}/{MAX_ATTEMPTS})")
@@ -238,9 +287,9 @@ async def triage_task(task):
                 prompt += prompts.TRIAGE_REVISE.format(previous=previous)
         answer = (await maki_plan(prompt, role="review")).strip()
         if not split_required:
-            if re.fullmatch(r"yes[.!]?", answer, re.IGNORECASE):
+            if _verdict(answer, "yes"):
                 return None
-            if re.match(r"pointless\b", answer, re.IGNORECASE):
+            if _pointless(answer):
                 log(f"pointless task filtered out: {task}")
                 return POINTLESS
         children = parse_task_lines(answer)
@@ -287,7 +336,7 @@ async def execute_and_review(
             )
         else:
             output = await maki_execute(prompt, worktree, **session)
-        if output.upper().startswith("SPEC_FIX"):
+        if SPEC_FIX_RE.search(output):
             raise SpecFix(output)
         if expect_failing_tests and ALREADY_IMPLEMENTED_RE.search(output):
             if not already_implemented:
@@ -439,6 +488,18 @@ async def run_task(task, base_branch, todo, seen, done, lock=None):
                 await asyncio.to_thread(save_todo_safe, todo, done)
             return True
         if children is not None:
+            if children == []:
+                key = task_key(task)
+                _TRIAGE_FAILURES[key] = _TRIAGE_FAILURES.get(key, 0) + 1
+                if _TRIAGE_FAILURES[key] >= MAX_TRIAGE_FAILURES:
+                    log(
+                        f"triage failed {_TRIAGE_FAILURES[key]} times for: {task}; "
+                        "dropping task"
+                    )
+                    async with _locked(lock):
+                        done.append(task)
+                        await asyncio.to_thread(save_todo_safe, todo, done)
+                    return True
             async with _locked(lock):
                 added = enqueue_tasks(children, todo, seen, front=True)
                 if not added:
@@ -578,6 +639,7 @@ async def run_loop_async(watch_input=False, max_parallel=DEFAULT_JOBS):
     reset_session_stats()
     reset_stop()
     reset_network_error()
+    reset_triage_failures()
     state_lock = asyncio.Lock()
     running = {}
     stopping = False

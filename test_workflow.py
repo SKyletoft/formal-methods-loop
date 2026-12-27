@@ -70,6 +70,110 @@ class TriageTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("pointless", maki_plan.call_args.args[0])
         self.assertIn("read anything", maki_plan.call_args.args[0])
 
+    async def test_triage_accepts_yes_glued_to_narration(self):
+        reply = (
+            "The `Arbitrary` impl appears to already exist at line 2345. "
+            "Let me verify the generator.\n\n"
+            'Checking the IDs... (especially "positive" IDs).`yes`'
+        )
+        with patch.object(workflow, "maki_plan", return_value=reply) as maki_plan:
+            with redirect_stdout(io.StringIO()):
+                self.assertIsNone(await workflow.triage_task("task"))
+        self.assertEqual(maki_plan.call_count, 1)
+
+    async def test_triage_filters_pointless_forms(self):
+        for answer in [
+            "pointless",
+            "`pointless`",
+            "Pointless: read-only task.",
+            "The task only reads the spec. pointless",
+        ]:
+            with self.subTest(answer=answer):
+                with patch.object(workflow, "maki_plan", return_value=answer):
+                    with redirect_stdout(io.StringIO()):
+                        self.assertEqual(
+                            await workflow.triage_task("task"), workflow.POINTLESS
+                        )
+
+    async def test_triage_retries_pointless_prose(self):
+        with patch.object(
+            workflow, "maki_plan", return_value="This task is pointless."
+        ) as maki_plan:
+            with redirect_stdout(io.StringIO()):
+                self.assertEqual(await workflow.triage_task("task"), [])
+        self.assertEqual(maki_plan.call_count, workflow.MAX_ATTEMPTS)
+
+
+class VerdictTests(unittest.IsolatedAsyncioTestCase):
+    def test_verdict_accepts_narration_and_markdown(self):
+        cases = [
+            ("yes", "yes"),
+            ("yes", "**Yes**"),
+            ("yes", "`yes`"),
+            ("yes", "Yes."),
+            ("yes", "Yes.\n\nAll questions covered."),
+            (
+                "yes",
+                "The `Arbitrary` impl appears to already exist. Let me check.\n\n"
+                'Checking the generator... (especially "positive" IDs).`yes`',
+            ),
+            ("no", "I vote no"),
+            ("accept", "The diff is small. accept"),
+            ("reject", "This diverges from the plan. reject"),
+        ]
+        for word, answer in cases:
+            with self.subTest(word=word, answer=answer):
+                self.assertTrue(workflow._verdict(answer, word))
+
+    def test_verdict_rejects_prose_containing_the_word(self):
+        cases = [
+            ("yes", "The plan is complete."),
+            ("no", "There is no test for this."),
+            ("no", "nope"),
+            ("no", "node.js is fine"),
+            ("accept", "The plan is not acceptable."),
+        ]
+        for word, answer in cases:
+            with self.subTest(word=word, answer=answer):
+                self.assertFalse(workflow._verdict(answer, word))
+
+    def test_pointless_corpus(self):
+        for answer in [
+            "pointless",
+            "`pointless`",
+            "- pointless",
+            "Pointless: read-only task.",
+            "The task only reads the spec. pointless",
+        ]:
+            with self.subTest(answer=answer):
+                self.assertTrue(workflow._pointless(answer))
+        for answer in ["This task is pointless.", "The decoder is pointless-free."]:
+            with self.subTest(answer=answer):
+                self.assertFalse(workflow._pointless(answer))
+
+    def test_spec_fix_corpus(self):
+        for output in [
+            "SPEC_FIX: the property is unprovable",
+            "Done. SPEC_FIX: the spec needs a change",
+            "SPEC FIX: impossible as written",
+        ]:
+            with self.subTest(output=output):
+                self.assertIsNotNone(workflow.SPEC_FIX_RE.search(output))
+        for output in ["no spec fix needed", "specification", "done"]:
+            with self.subTest(output=output):
+                self.assertIsNone(workflow.SPEC_FIX_RE.search(output))
+
+    async def test_decision_accepts_verdict_glued_to_narration(self):
+        asked = []
+
+        async def ask(prompt, cwd=None):
+            asked.append(prompt)
+            return "I checked the diff against the plan. accept"
+
+        verdict = await workflow.ask_decision("Accept?", ask, None, "accept", "reject")
+        self.assertEqual(verdict, "accept")
+        self.assertEqual(len(asked), 1)
+
 
 class LoopTests(unittest.TestCase):
     def test_triage_without_subtasks_moves_task_to_back_of_queue(self):
@@ -1020,6 +1124,31 @@ class RunTaskTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(done, ["task"])
         save.assert_called_once()
         ensure.assert_not_called()
+
+    async def test_repeated_empty_triage_drops_the_task(self):
+        workflow.reset_triage_failures()
+        self.addCleanup(workflow.reset_triage_failures)
+        todo = deque(["bad task"])
+        done = []
+        task = todo.popleft()
+        with (
+            patch.object(workflow, "triage_task", return_value=[]),
+            patch.object(workflow, "save_todo_safe") as save,
+            patch.object(workflow, "ensure_worktree") as ensure,
+            redirect_stdout(io.StringIO()) as captured,
+        ):
+            first = await workflow.run_task(task, "master", todo, set(), done)
+            self.assertFalse(first)
+            self.assertEqual(done, [])
+            self.assertEqual(list(todo), [task])
+            todo.popleft()
+            second = await workflow.run_task(task, "master", todo, set(), done)
+            self.assertTrue(second)
+            self.assertEqual(list(todo), [])
+            self.assertEqual(done, [task])
+        self.assertEqual(save.call_count, 2)
+        ensure.assert_not_called()
+        self.assertIn("dropping task", captured.getvalue())
 
     async def test_already_implemented_tests_skip_implementation_stage(self):
         with (
