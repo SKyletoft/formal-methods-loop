@@ -151,10 +151,16 @@ class LoopTui(App):
         self._refresh_status()
 
     def _refresh_status(self):
-        status = display.session_status()
+        segments = display.session_status_segments()
+        status = " ".join(text for text, _ in segments)
         if status != self._status_text:
             self._status_text = status
-            self.query_one("#status", Static).update(Text(f"loop | {status}"))
+            line = Text("loop | ")
+            for index, (text, color) in enumerate(segments):
+                if index:
+                    line.append(" ")
+                line.append(text, style=color)
+            self.query_one("#status", Static).update(line)
 
     def _show_system(self, text):
         lines = [line.strip() for line in text.splitlines() if line.strip()]

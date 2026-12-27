@@ -239,6 +239,8 @@ def session_status():
     hours, remainder = divmod(elapsed, 3600)
     minutes, seconds = divmod(remainder, 60)
     parts = [
+        f"completed_tasks={SESSION_COMPLETED_TASKS}",
+        f"reject_aborted={SESSION_REJECTS_ABORTED}",
         f"time={timestamp()}",
         f"elapsed={hours}:{minutes:02d}:{seconds:02d}",
         f"running={RUNNING_TASKS}",
@@ -248,11 +250,38 @@ def session_status():
         if count:
             parts.append(f"{stage}={count}")
     parts.extend([
-        f"completed_tasks={SESSION_COMPLETED_TASKS}",
         f"submissions_ok={SESSION_SUBMISSIONS_OK}",
         f"reject_retry={SESSION_REJECTS_RETRY}",
-        f"reject_aborted={SESSION_REJECTS_ABORTED}",
     ])
+    return " ".join(parts)
+
+
+STATUS_COLOR_CODES = {"green": "32", "red": "31"}
+
+
+def session_status_segments(status=None):
+    if status is None:
+        status = session_status()
+    segments = []
+    for part in status.split(" "):
+        if part.startswith("completed_tasks="):
+            style = "green"
+        elif part.startswith("reject_aborted="):
+            style = "red"
+        else:
+            style = None
+        segments.append((part, style))
+    return segments
+
+
+def _status_line(segments, color):
+    parts = []
+    for text, style in segments:
+        code = STATUS_COLOR_CODES.get(style)
+        if color and code:
+            parts.append(f"\x1b[{code}m{text}\x1b[0m")
+        else:
+            parts.append(text)
     return " ".join(parts)
 
 
@@ -262,14 +291,17 @@ def log_session_status():
     if backend is not None:
         backend.update_status(session_status())
         return
-    line = f"[loop] session: {session_status()}"
+    status = session_status()
+    segments = session_status_segments(status)
+    plain = f"[loop] session: {status}"
+    line = f"[loop] session: {_status_line(segments, color_enabled())}"
     with _OUTPUT_LOCK:
         for output in list(_ACTIVE_OUTPUTS):
             output.flush()
         _clear_status_locked()
         sys.stdout.write(line)
         sys.stdout.flush()
-        STATUS_WIDTH = len(line)
+        STATUS_WIDTH = len(plain)
 
 
 atexit.register(clear_status)

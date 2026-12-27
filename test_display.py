@@ -36,14 +36,35 @@ class SessionStatsTests(unittest.TestCase):
             display.record_reject(retry=True)
             display.record_reject(retry=False)
             status = display.session_status()
-        self.assertRegex(status, r"^time=\d{2}:\d{2}:\d{2} elapsed=0:01:01 ")
+        self.assertRegex(
+            status,
+            r"^completed_tasks=1 reject_aborted=1 time=\d{2}:\d{2}:\d{2} elapsed=0:01:01 ",
+        )
         self.assertIn("running=0", status)
-        self.assertLess(status.index("running=0"), status.index("completed_tasks=1"))
-        self.assertLess(status.index("completed_tasks=1"), status.index("submissions_ok=2"))
+        self.assertLess(status.index("reject_aborted=1"), status.index("time="))
+        self.assertLess(status.index("time="), status.index("running=0"))
+        self.assertLess(status.index("running=0"), status.index("submissions_ok=2"))
         self.assertLess(status.index("submissions_ok=2"), status.index("reject_retry=1"))
-        self.assertLess(status.index("reject_retry=1"), status.index("reject_aborted=1"))
         self.assertNotIn("pass=", status)
         self.assertNotIn("reject=", status)
+
+    def test_status_colors_completed_green_and_aborted_red(self):
+        with patch.object(display, "time") as mock_time:
+            mock_time.monotonic.return_value = 100.0
+            display.reset_session_stats()
+            display.record_completed_task()
+            display.record_reject(retry=False)
+            segments = display.session_status_segments()
+            with (
+                patch.object(display, "color_enabled", return_value=True),
+                redirect_stdout(io.StringIO()) as captured,
+            ):
+                display.log_session_status()
+        self.assertEqual(segments[0], ("completed_tasks=1", "green"))
+        self.assertEqual(segments[1], ("reject_aborted=1", "red"))
+        output = captured.getvalue()
+        self.assertIn("\x1b[32mcompleted_tasks=1\x1b[0m", output)
+        self.assertIn("\x1b[31mreject_aborted=1\x1b[0m", output)
 
     def test_log_session_status_prints_without_newline_and_clears(self):
         with (
