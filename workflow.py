@@ -53,6 +53,7 @@ from tasks import (
 
 _STOP_REQUESTED = False
 _STOP_MESSAGE = None
+_STOP_NOTIFY = None
 STATUS_INTERVAL = 1.0
 
 
@@ -84,6 +85,12 @@ def stop_requested():
 
 def stop_message():
     return _STOP_MESSAGE
+
+
+def notify_stop():
+    callback = _STOP_NOTIFY
+    if callback is not None:
+        callback()
 
 
 def start_stdin_watcher(stream=None, on_eof=None):
@@ -518,6 +525,7 @@ def _stdout_is_tty():
 
 
 async def run_loop_async(watch_input=False, max_parallel=DEFAULT_JOBS):
+    global _STOP_NOTIFY
     if max_parallel < 1:
         raise ValueError("max_parallel must be at least 1")
     reset_session_stats()
@@ -534,6 +542,8 @@ async def run_loop_async(watch_input=False, max_parallel=DEFAULT_JOBS):
             stopping = True
             text = message or stop_message() or "exit requested; stopping"
             log(f"time={timestamp()} {text}")
+
+    _STOP_NOTIFY = mark_stopping
 
     def notify_eof():
         with suppress(RuntimeError):
@@ -613,6 +623,8 @@ async def run_loop_async(watch_input=False, max_parallel=DEFAULT_JOBS):
                 elif outcome == "rejected" and stop_requested():
                     mark_stopping("exit requested; stopping after rejection")
     finally:
+        if _STOP_NOTIFY is mark_stopping:
+            _STOP_NOTIFY = None
         if ticker is not None:
             ticker.cancel()
             with suppress(asyncio.CancelledError):

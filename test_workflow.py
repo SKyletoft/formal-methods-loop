@@ -1079,6 +1079,51 @@ class StopTests(unittest.TestCase):
         self.assertFalse(workflow.stop_requested())
 
 
+class StopNotificationTests(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        workflow.reset_stop()
+
+    def tearDown(self):
+        workflow.reset_stop()
+
+    async def test_notify_stop_logs_exit_request_before_task_finishes(self):
+        todo = deque(["one"])
+        done = []
+        started = asyncio.Event()
+        release = asyncio.Event()
+
+        async def fake_run_task(task, *args):
+            started.set()
+            await release.wait()
+            return True
+
+        captured = io.StringIO()
+        with (
+            patch.object(workflow, "current_branch", return_value="master"),
+            patch.object(workflow, "load_todo", return_value=(todo, done)),
+            patch.object(tasks, "save_todo"),
+            patch.object(tasks, "commit_todo"),
+            patch.object(workflow, "check_base_branch"),
+            patch.object(workflow, "run_task", side_effect=fake_run_task),
+            patch.object(workflow, "idle_tasks", return_value=[]),
+            redirect_stdout(captured),
+        ):
+            loop_task = asyncio.create_task(
+                workflow.run_loop_async(max_parallel=1)
+            )
+            await started.wait()
+            workflow.request_stop()
+            workflow.notify_stop()
+            await asyncio.sleep(0.01)
+            self.assertRegex(
+                captured.getvalue(),
+                r"time=\d{2}:\d{2}:\d{2} exit requested; stopping",
+            )
+            self.assertFalse(loop_task.done())
+            release.set()
+            await loop_task
+
+
 class FailureHandlingTests(unittest.TestCase):
     def test_task_failure_reverts_and_requeues_then_succeeds(self):
         todo = deque(["flaky task"])

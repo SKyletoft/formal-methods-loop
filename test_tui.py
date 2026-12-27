@@ -77,6 +77,35 @@ class TuiBackendTests(unittest.TestCase):
 
 
 class TuiAppTests(unittest.IsolatedAsyncioTestCase):
+    async def test_ctrl_d_requests_stop_and_notifies_loop(self):
+        backend = tui.TuiBackend()
+        app = tui.LoopTui(backend, max_parallel=3)
+        release = asyncio.Event()
+
+        async def fake_loop(watch_input=False, max_parallel=3):
+            await release.wait()
+
+        display.set_tui_backend(backend)
+        try:
+            with (
+                patch.object(tui.workflow, "run_loop_async", new=fake_loop),
+                patch.object(tui.workflow, "request_stop") as request_stop,
+                patch.object(tui.workflow, "notify_stop") as notify_stop,
+            ):
+                with suppress(Exception):
+                    async with app.run_test() as pilot:
+                        await pilot.press("ctrl+d")
+                        request_stop.assert_called_once_with()
+                        notify_stop.assert_called_once_with()
+                        release.set()
+                        for _ in range(50):
+                            if app._exiting:
+                                break
+                            await asyncio.sleep(0.02)
+        finally:
+            display.set_tui_backend(None)
+
+
     async def test_shows_job_panes_live_output_and_status_bar(self):
         backend = tui.TuiBackend()
         app = tui.LoopTui(backend, max_parallel=3)

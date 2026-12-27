@@ -86,14 +86,15 @@ class LoopTui(App):
     }
     #notice {
         height: 1;
-        background: $panel;
-        color: $text-muted;
+        background: $surface;
+        color: $foreground;
         padding: 0 1;
     }
     #status {
         height: 1;
-        background: $primary;
-        color: $text;
+        background: $surface;
+        color: $foreground;
+        text-style: bold;
         padding: 0 1;
     }
     """
@@ -143,6 +144,7 @@ class LoopTui(App):
 
     def action_request_stop(self):
         workflow.request_stop()
+        workflow.notify_stop()
 
     def _tick(self):
         self._drain_events()
