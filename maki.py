@@ -366,50 +366,72 @@ def _json_error(data):
                 return True
             if status.lower() in {"error", "failed", "failure"}:
                 return True
+        message = data.get("message")
+        if isinstance(message, str) and is_connection_error(message):
+            return True
         return any(_json_error(value) for value in data.values())
     if isinstance(data, list):
         return any(_json_error(value) for value in data)
     return False
 
 
-def _json_connection_issue(text):
-    if not text or text[0] not in "{[\"":
+# A backend prefixes API errors with a short single-line header, e.g.
+# "API error (403): {...}". Anything longer or multiline in front of the
+# JSON is model prose, not an error header.
+_MAX_ERROR_PREFIX = 120
+
+
+def _api_error_issue(text):
+    """True when the whole text is a short single-line prefix plus one JSON
+    value shaped like an API error response. Model replies that merely
+    contain JSON examples (with error fields or connection words) are not
+    errors: the JSON must be the entire response."""
+    stripped = text.strip()
+    if not stripped:
         return False
-    try:
-        data = json.loads(text)
-        snippet = text
-    except (json.JSONDecodeError, ValueError):
+    index = 0
+    while index < len(stripped) and stripped[index] not in "{[":
+        index += 1
+    if index == len(stripped):
         try:
-            data, end = json.JSONDecoder().raw_decode(text)
+            data = json.loads(stripped)
         except (json.JSONDecodeError, ValueError):
             return False
-        snippet = text[:end]
+        return isinstance(data, str) and is_connection_error(data)
+    prefix = stripped[:index]
+    if "\n" in prefix or len(prefix) > _MAX_ERROR_PREFIX:
+        return False
+    try:
+        data, end = json.JSONDecoder().raw_decode(stripped[index:])
+    except (json.JSONDecodeError, ValueError):
+        return False
+    if stripped[index + end:].strip():
+        return False
     if isinstance(data, str):
         return is_connection_error(data)
-    return is_connection_error(snippet) or _json_error(data)
+    return _json_error(data)
 
 
-def _connection_issue_in_text(text):
-    stripped = text.strip()
-    if _json_connection_issue(stripped):
-        return True
-    decoder = json.JSONDecoder()
-    for index, char in enumerate(stripped):
-        if char not in "{[":
-            continue
-        try:
-            data, end = decoder.raw_decode(stripped[index:])
-        except (json.JSONDecodeError, ValueError):
-            continue
-        snippet = stripped[index:index + end]
-        if is_connection_error(snippet) or _json_error(data):
-            return True
-    return False
+def _failure_connection_issue(error, cwd):
+    """Detect connection issues in a failed backend call using only the
+    backend's captured output, never the command line (which embeds the
+    prompt and could mention connection words from the task itself)."""
+    output = getattr(error, "output", None)
+    if output is None:
+        message = str(error)
+        marker = f" failed in {cwd}:\n"
+        if marker in message:
+            output = message.split(marker, 1)[1]
+        elif ":\n" in message:
+            output = message.split(":\n", 1)[1]
+        else:
+            output = message
+    return _api_error_issue(output) or is_connection_error(output)
 
 
 def _check_output(result, backend):
     output = result.stdout.strip()
-    if _connection_issue_in_text(output):
+    if _api_error_issue(output):
         raise ConnectionFailure(f"{backend} reported a connection issue: {output}")
     return output
 
@@ -420,7 +442,7 @@ def _run_call(cmd, env, backend, cwd):
     except FileNotFoundError as error:
         raise TaskFailure(f"could not run {backend}: {error}")
     except TaskFailure as error:
-        if _connection_issue_in_text(str(error)) or is_connection_error(error):
+        if _failure_connection_issue(error, cwd):
             raise ConnectionFailure(str(error)) from error
         raise
     finally:
@@ -434,7 +456,7 @@ async def _run_call_async(cmd, env, backend, cwd):
     except FileNotFoundError as error:
         raise TaskFailure(f"could not run {backend}: {error}")
     except TaskFailure as error:
-        if _connection_issue_in_text(str(error)) or is_connection_error(error):
+        if _failure_connection_issue(error, cwd):
             raise ConnectionFailure(str(error)) from error
         raise
     finally:

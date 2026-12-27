@@ -413,6 +413,62 @@ class ConnectionOutputTests(unittest.TestCase):
         )
         self.assertEqual(output, '[{"title":"add feature"}]')
 
+    def test_model_reply_with_json_code_block_is_not_an_error(self):
+        stdout = (
+            "The Twitter API returns rate limits; handle them like this:\n\n"
+            "```json\n"
+            '{"retry": true, "note": "connection timeout", "error": "example"}\n'
+            "```\n"
+        )
+        output, _, _ = call_runtime(model="openrouter/base", stdout=stdout)
+        self.assertEqual(output, stdout.strip())
+
+    def test_error_json_with_trailing_prose_is_not_an_error(self):
+        stdout = '{"error":{"message":"forbidden"}}\nLet me help with something else.'
+        output, _, _ = call_runtime(model="openrouter/base", stdout=stdout)
+        self.assertEqual(output, stdout.strip())
+
+    def test_multiline_prefix_before_error_json_is_not_an_error(self):
+        stdout = "Here is what happened:\nAPI error (403): {\"error\":\"nope\"}"
+        output, _, _ = call_runtime(model="openrouter/base", stdout=stdout)
+        self.assertEqual(output, stdout.strip())
+
+    def test_failed_call_output_attribute_with_connection_message(self):
+        with tempfile.TemporaryDirectory() as directory:
+            make_state(directory, model="openrouter/base")
+            with patch.dict(os.environ, {"XDG_STATE_HOME": directory}):
+                with maki.Maki() as runtime:
+                    error = TaskFailure("maki failed in /tmp:\nconnection refused")
+                    error.output = "connection refused"
+                    with (
+                        patch.object(maki, "MAKI", runtime),
+                        patch.object(maki, "run", side_effect=error),
+                        patch.object(maki, "log_prompt"),
+                        redirect_stdout(io.StringIO()),
+                    ):
+                        with self.assertRaises(ConnectionFailure):
+                            maki.call_maki("do the task", "exec")
+
+    def test_connection_word_in_prompt_only_is_not_connection_failure(self):
+        with tempfile.TemporaryDirectory() as directory:
+            make_state(directory, model="openrouter/base")
+            with patch.dict(os.environ, {"XDG_STATE_HOME": directory}):
+                with maki.Maki() as runtime:
+                    error = TaskFailure(
+                        "maki -- print connection timeout task failed in /tmp:\n"
+                        "model not found"
+                    )
+                    error.output = "model not found"
+                    with (
+                        patch.object(maki, "MAKI", runtime),
+                        patch.object(maki, "run", side_effect=error),
+                        patch.object(maki, "log_prompt"),
+                        redirect_stdout(io.StringIO()),
+                    ):
+                        with self.assertRaises(TaskFailure) as caught:
+                            maki.call_maki("do the task", "exec")
+                    self.assertNotIsInstance(caught.exception, ConnectionFailure)
+
 
 class StageModelTests(unittest.TestCase):
     def test_stage_overrides_apply_per_profile_and_fall_back_to_model(self):

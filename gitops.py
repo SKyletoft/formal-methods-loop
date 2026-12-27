@@ -20,7 +20,10 @@ def _emit_result(result):
 
 
 def _failed(cmd, cwd, result):
-    return TaskFailure(f"{' '.join(cmd)} failed in {cwd}:\n{result.stderr or result.stdout}")
+    output = result.stderr or result.stdout
+    error = TaskFailure(f"{' '.join(cmd)} failed in {cwd}:\n{output}")
+    error.output = output
+    return error
 
 
 def _pump_sync(stream, output):
