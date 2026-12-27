@@ -409,7 +409,7 @@ def _connection_issue_in_text(text):
 
 def _check_output(result, backend):
     output = result.stdout.strip()
-    if _json_connection_issue(output):
+    if _connection_issue_in_text(output):
         raise ConnectionFailure(f"{backend} reported a connection issue: {output}")
     return output
 

@@ -359,6 +359,21 @@ class ConnectionOutputTests(unittest.TestCase):
             )
         self.assertIn("upstream failed", str(caught.exception))
 
+    def test_prefixed_api_error_json_is_connection_failure(self):
+        with self.assertRaises(ConnectionFailure) as caught:
+            call_runtime(
+                model="openrouter/base",
+                stdout='API error (403): {"error":{"message":"forbidden","code":403}}\n',
+            )
+        self.assertIn("API error (403)", str(caught.exception))
+
+    def test_prefixed_api_error_status_code_json_is_connection_failure(self):
+        with self.assertRaises(ConnectionFailure):
+            call_runtime(
+                model="openrouter/base",
+                stdout='API error (429): {"code":429,"message":"rate limited"}\n',
+            )
+
     def test_maki_failed_call_with_json_error_is_connection_failure(self):
         with tempfile.TemporaryDirectory() as directory:
             make_state(directory, model="openrouter/base")
