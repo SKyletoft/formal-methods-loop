@@ -63,15 +63,18 @@ _TRIAGE_FAILURES = {}
 STATUS_INTERVAL = 1.0
 POINTLESS = "pointless"
 ALREADY_IMPLEMENTED = "already_implemented"
+_MARKER_NOISE = r"[\W_]*"
+_MARKER_START = r"(?:^|(?<=[.!?]))"
 ALREADY_IMPLEMENTED_RE = re.compile(
-    r"(?:^\s*[\s`*_>-]*ALREADY IMPLEMENTED\b|ALREADY[_-]IMPLEMENTED\b)",
-    re.IGNORECASE,
+    rf"(?:\A{_MARKER_NOISE}ALREADY IMPLEMENTED\b"
+    rf"|{_MARKER_START}{_MARKER_NOISE}ALREADY[_-]IMPLEMENTED\b)",
+    re.IGNORECASE | re.MULTILINE,
 )
 _DECISION_NOISE = r"[\s`*_>#\-]*"
 _DECISION_BOUNDARY = r"(?:^|(?<=[\s`*_>])|(?<=[.!?])|(?<=[\n]))"
 POINTLESS_RE = re.compile(r"(?<![\w])pointless\b", re.IGNORECASE)
 SPEC_FIX_RE = re.compile(
-    rf"(?<![\w])SPEC_FIX\b|^\s*{_DECISION_NOISE}SPEC[- ]FIX\b",
+    rf"{_MARKER_START}{_MARKER_NOISE}SPEC[-_ ]FIX\b",
     re.IGNORECASE | re.MULTILINE,
 )
 
@@ -590,6 +593,7 @@ async def _run_job(task, base_branch, todo, seen, done, state_lock, color_index)
                 log("reverting worktree and splitting task into smaller tasks")
             else:
                 log("reverting worktree and requeueing task")
+                record_reject(retry=False)
             with task_stage("recovery"):
                 async with state_lock:
                     await asyncio.to_thread(revert_task_worktree, task, base_branch)

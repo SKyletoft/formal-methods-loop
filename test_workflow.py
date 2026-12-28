@@ -13,9 +13,26 @@ from unittest.mock import patch
 import display
 import gitops
 import maki
+import prompts
 import tasks
 import workflow
 from errors import ConnectionFailure, SpecFix, TaskFailure, TaskRejected
+
+PASTED_TESTS_PROOFS_REPLY = """Complete. Summary of what was done and verified:
+
+## Change
+
+**New file: `backend/tests/classic.rs`** (the only change; no production code, spec, `todo.md`, or `ImplProofs.agda` touched).
+
+## Verification
+
+- `cargo test --test classic` -> 4 failures, all 404 (expected RED state).
+- `cargo test --no-fail-fast` -> lib 61, network 7, properties 49, timeline 3, doctests; only the intended `classic` suite fails. No other suite affected.
+
+Not ALREADY_IMPLEMENTED (routes absent), no SPEC_FIX needed (no spec properties involved), not committed (per the working agreement).
+
+done
+"""
 
 
 class TriageTests(unittest.IsolatedAsyncioTestCase):
@@ -157,11 +174,20 @@ class VerdictTests(unittest.IsolatedAsyncioTestCase):
         for output in [
             "SPEC_FIX: the property is unprovable",
             "Done. SPEC_FIX: the spec needs a change",
+            "SPEC-FIX: the spec needs a change",
             "SPEC FIX: impossible as written",
+            "- **SPEC_FIX**: the property is unprovable",
         ]:
             with self.subTest(output=output):
                 self.assertIsNotNone(workflow.SPEC_FIX_RE.search(output))
-        for output in ["no spec fix needed", "specification", "done"]:
+        for output in [
+            "no spec fix needed",
+            "no SPEC_FIX needed",
+            "Not ALREADY_IMPLEMENTED (routes absent), no SPEC_FIX needed.",
+            "specification",
+            "done",
+            PASTED_TESTS_PROOFS_REPLY,
+        ]:
             with self.subTest(output=output):
                 self.assertIsNone(workflow.SPEC_FIX_RE.search(output))
 
@@ -691,6 +717,45 @@ class ExecuteAndReviewTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("production code", review_prompt)
         self.assertIn("Only tests and proofs", review_prompt)
 
+    async def test_negated_markers_in_pasted_reply_do_not_trigger_specfix_or_skip_impl(
+        self,
+    ):
+        with tempfile.TemporaryDirectory() as directory:
+            with (
+                patch.object(
+                    workflow, "maki_execute", return_value=PASTED_TESTS_PROOFS_REPLY
+                ),
+                patch.object(
+                    workflow, "static_check_violations", return_value=[]
+                ) as static_checks,
+                patch.object(workflow, "changed_agda_files", return_value=[]),
+                patch.object(workflow, "proof_spec_violations", return_value=[]),
+                patch.object(workflow, "snapshot_worktree", return_value=("", {})),
+                patch.object(workflow, "ensure_worktree_unchanged"),
+                patch.object(
+                    workflow, "maki_check", side_effect=["looks good", "accept"]
+                ) as check,
+                redirect_stdout(io.StringIO()),
+            ):
+                result = await workflow.execute_and_review(
+                    "task",
+                    "plan",
+                    Path(directory),
+                    "tests/proofs",
+                    "exec prompt",
+                    "review prompt",
+                    "accept?",
+                    check_proofs=True,
+                    expect_failing_tests=True,
+                )
+
+        self.assertIsNone(result)
+        self.assertEqual(static_checks.call_count, 1)
+        self.assertTrue(static_checks.call_args.args[1])
+        self.assertEqual(check.call_count, 2)
+        review_prompt = check.call_args_list[0].args[0]
+        self.assertNotIn(prompts.ALREADY_IMPLEMENTED_REVIEW, review_prompt)
+
     async def test_deviant_already_implemented_markers_are_detected(self):
         deviant_replies = [
             "ALREADY_IMPLEMENTED",
@@ -761,13 +826,33 @@ class ExecuteAndReviewTests(unittest.IsolatedAsyncioTestCase):
 
 
 class AlreadyImplementedMarkerTests(unittest.TestCase):
+    def test_marker_positions_are_detected(self):
+        for reply in [
+            "ALREADY_IMPLEMENTED",
+            "**ALREADY_IMPLEMENTED**",
+            "`ALREADY_IMPLEMENTED`",
+            "done\n\nALREADY_IMPLEMENTED",
+            "done\n\n**ALREADY_IMPLEMENTED**",
+            "I checked the tests: they cover the decoder. ALREADY_IMPLEMENTED",
+            "- ALREADY_IMPLEMENTED",
+            "✅ ALREADY_IMPLEMENTED",
+            "ALREADY-IMPLEMENTED",
+            "ALREADY IMPLEMENTED",
+            "* ALREADY IMPLEMENTED",
+        ]:
+            with self.subTest(reply=reply):
+                self.assertIsNotNone(workflow.ALREADY_IMPLEMENTED_RE.search(reply))
+
     def test_prose_mention_is_not_a_marker(self):
-        self.assertIsNone(
-            workflow.ALREADY_IMPLEMENTED_RE.search(
-                "The decoder is already implemented in the stub."
-            )
-        )
-        self.assertIsNone(workflow.ALREADY_IMPLEMENTED_RE.search("done"))
+        for reply in [
+            "The decoder is already implemented in the stub.",
+            "Not ALREADY_IMPLEMENTED (routes absent)",
+            "Not ALREADY_IMPLEMENTED (routes absent), no SPEC_FIX needed.",
+            "done",
+            PASTED_TESTS_PROOFS_REPLY,
+        ]:
+            with self.subTest(reply=reply):
+                self.assertIsNone(workflow.ALREADY_IMPLEMENTED_RE.search(reply))
 
     def test_space_form_only_matches_at_reply_start(self):
         self.assertIsNotNone(
@@ -1563,6 +1648,48 @@ class FailureHandlingTests(unittest.TestCase):
         ):
             workflow.run_loop(max_parallel=1)
         self.assertEqual(idle.call_count, 2)
+
+
+class RejectAccountingTests(unittest.IsolatedAsyncioTestCase):
+    async def test_requeued_failure_counts_as_aborted_once(self):
+        for error in (TaskFailure("boom"), SpecFix("spec broken")):
+            with self.subTest(error=type(error).__name__):
+                display.reset_session_stats()
+                todo = deque()
+                with (
+                    patch.object(workflow, "run_task", side_effect=error),
+                    patch.object(workflow, "revert_task_worktree"),
+                    patch.object(workflow, "save_todo_safe"),
+                    redirect_stdout(io.StringIO()),
+                ):
+                    outcome = await workflow._run_job(
+                        "task", "master", todo, set(), [], asyncio.Lock(), 0
+                    )
+                self.assertEqual(outcome, "failed")
+                self.assertEqual(display.SESSION_REJECTS_ABORTED, 1)
+                self.assertEqual(display.SESSION_REJECTS_RETRY, 0)
+                self.assertEqual(list(todo), ["task"])
+
+    async def test_rejected_attempt_is_not_double_counted(self):
+        display.reset_session_stats()
+        todo = deque(["task"])
+
+        def reject(*args):
+            display.record_reject(retry=False)
+            raise TaskRejected("rejected")
+
+        with (
+            patch.object(workflow, "run_task", side_effect=reject),
+            patch.object(workflow, "revert_task_worktree"),
+            patch.object(workflow, "triage_task", return_value=[]),
+            patch.object(workflow, "save_todo_safe"),
+            redirect_stdout(io.StringIO()),
+        ):
+            outcome = await workflow._run_job(
+                "task", "master", todo, set(), [], asyncio.Lock(), 0
+            )
+        self.assertEqual(outcome, "rejected")
+        self.assertEqual(display.SESSION_REJECTS_ABORTED, 1)
 
 
 class ConnectionIssueTests(unittest.IsolatedAsyncioTestCase):
