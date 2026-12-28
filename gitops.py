@@ -26,7 +26,7 @@ def _failed(cmd, cwd, result):
     return error
 
 
-def _pump_sync(stream, output):
+def _pump_sync(stream, output, echo=True):
     decoder = codecs.getincrementaldecoder("utf-8")("replace")
     parts = []
     while True:
@@ -36,18 +36,20 @@ def _pump_sync(stream, output):
         text = decoder.decode(chunk)
         if text:
             parts.append(text)
-            emit(text)
+            if echo:
+                emit(text)
     tail = decoder.decode(b"", final=True)
     if tail:
         parts.append(tail)
-        emit(tail)
+        if echo:
+            emit(tail)
     text = "".join(parts)
-    if text and not text.endswith("\n"):
+    if echo and text and not text.endswith("\n"):
         emit("\n")
     output.append(text)
 
 
-def run(cmd, cwd=ROOT, check=True, env=None, log_cmd=True):
+def run(cmd, cwd=ROOT, check=True, env=None, log_cmd=True, echo=True):
     if log_cmd:
         log(command_line(cmd))
     process = subprocess.Popen(
@@ -60,8 +62,8 @@ def run(cmd, cwd=ROOT, check=True, env=None, log_cmd=True):
     stdout = []
     stderr = []
     pumps = [
-        threading.Thread(target=_pump_sync, args=(process.stdout, stdout)),
-        threading.Thread(target=_pump_sync, args=(process.stderr, stderr)),
+        threading.Thread(target=_pump_sync, args=(process.stdout, stdout, echo)),
+        threading.Thread(target=_pump_sync, args=(process.stderr, stderr, echo)),
     ]
     for pump in pumps:
         pump.start()
@@ -81,7 +83,7 @@ def run(cmd, cwd=ROOT, check=True, env=None, log_cmd=True):
     return result
 
 
-async def _pump_async(stream):
+async def _pump_async(stream, echo=True):
     decoder = codecs.getincrementaldecoder("utf-8")("replace")
     parts = []
     while True:
@@ -91,18 +93,20 @@ async def _pump_async(stream):
         text = decoder.decode(chunk)
         if text:
             parts.append(text)
-            emit(text)
+            if echo:
+                emit(text)
     tail = decoder.decode(b"", final=True)
     if tail:
         parts.append(tail)
-        emit(tail)
+        if echo:
+            emit(tail)
     text = "".join(parts)
-    if text and not text.endswith("\n"):
+    if echo and text and not text.endswith("\n"):
         emit("\n")
     return text
 
 
-async def run_async(cmd, cwd=ROOT, check=True, env=None, log_cmd=True):
+async def run_async(cmd, cwd=ROOT, check=True, env=None, log_cmd=True, echo=True):
     if log_cmd:
         log(command_line(cmd))
     process = await asyncio.create_subprocess_exec(
@@ -112,8 +116,8 @@ async def run_async(cmd, cwd=ROOT, check=True, env=None, log_cmd=True):
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.PIPE,
     )
-    stdout_task = asyncio.create_task(_pump_async(process.stdout))
-    stderr_task = asyncio.create_task(_pump_async(process.stderr))
+    stdout_task = asyncio.create_task(_pump_async(process.stdout, echo))
+    stderr_task = asyncio.create_task(_pump_async(process.stderr, echo))
     try:
         stdout, stderr = await asyncio.gather(stdout_task, stderr_task)
     except asyncio.CancelledError:
@@ -330,6 +334,7 @@ def cargo_docs(worktree):
         ["nix", "develop", "--command", "cargo", "doc", "--manifest-path", rel],
         cwd=worktree,
         check=False,
+        echo=False,
     )
     if result.returncode != 0:
         log(f"cargo doc failed in {worktree}; continuing without generated docs")

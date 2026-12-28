@@ -62,6 +62,7 @@ def _rust_violations(worktree, manifest, expect_failing_tests):
         cwd=worktree,
         check=False,
         env={**os.environ, "RUSTDOCFLAGS": "-D warnings"},
+        echo=False,
     )
     if doc.returncode != 0:
         violations.append(_failed("cargo doc", doc, "docs must build cleanly"))

@@ -22,6 +22,17 @@ class CommandOutputTests(unittest.TestCase):
         self.assertNotIn("'\"'\"'", output)
 
 
+    def test_run_with_echo_false_hides_output_but_captures_it(self):
+        with redirect_stdout(io.StringIO()) as captured:
+            result = gitops.run(
+                [sys.executable, "-c", "print('hidden output')"],
+                log_cmd=False,
+                echo=False,
+            )
+        self.assertNotIn("hidden output", captured.getvalue())
+        self.assertIn("hidden output", result.stdout)
+
+
 class RunFailureTests(unittest.TestCase):
     def test_failing_command_raises_task_failure(self):
         with redirect_stdout(io.StringIO()):
@@ -59,6 +70,17 @@ class AsyncCommandTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("buffered output", output)
 
 
+    async def test_async_echo_false_hides_output_but_captures_it(self):
+        with redirect_stdout(io.StringIO()) as captured:
+            result = await gitops.run_async(
+                [sys.executable, "-c", "print('hidden async output')"],
+                log_cmd=False,
+                echo=False,
+            )
+        self.assertNotIn("hidden async output", captured.getvalue())
+        self.assertIn("hidden async output", result.stdout)
+
+
 class CargoDocsTests(unittest.TestCase):
     def test_runs_cargo_doc_for_manifest(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -77,6 +99,7 @@ class CargoDocsTests(unittest.TestCase):
             )
             self.assertEqual(run.call_args.kwargs["cwd"], worktree)
             self.assertFalse(run.call_args.kwargs["check"])
+            self.assertFalse(run.call_args.kwargs["echo"])
 
     def test_skips_when_no_manifest(self):
         with tempfile.TemporaryDirectory() as directory:

@@ -211,7 +211,7 @@ class StaticCheckTests(unittest.TestCase):
         calls = []
 
         def fake_run(cmd, cwd=None, check=True, env=None, **kwargs):
-            calls.append((cmd, env))
+            calls.append((cmd, env, kwargs))
             return completed()
 
         with (
@@ -221,9 +221,10 @@ class StaticCheckTests(unittest.TestCase):
         ):
             checks.static_check_violations(worktree)
 
-        doc_envs = [env for cmd, env in calls if "doc" in cmd]
-        self.assertEqual(len(doc_envs), 1)
-        self.assertEqual(doc_envs[0].get("RUSTDOCFLAGS"), "-D warnings")
+        doc_calls = [(env, kwargs) for cmd, env, kwargs in calls if "doc" in cmd]
+        self.assertEqual(len(doc_calls), 1)
+        self.assertEqual(doc_calls[0][0].get("RUSTDOCFLAGS"), "-D warnings")
+        self.assertIs(doc_calls[0][1].get("echo"), False)
 
     def test_missing_manifest_skips_rust_checks(self):
         worktree = self.make_worktree(manifest=None, agda_lib=None)
