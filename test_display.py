@@ -74,8 +74,8 @@ class SessionStatsTests(unittest.TestCase):
             self.assertEqual(captured.getvalue(), "status")
             display.log("next")
             output = captured.getvalue()
-        spaces = " " * max(len("status"), 120)
-        self.assertIn(f"\r{spaces}\r[loop] next\n", output)
+        spaces = " " * len("status")
+        self.assertEqual(output, f"status\r{spaces}\r[loop] next\n")
         self.assertNotIn("status\n", output)
 
 

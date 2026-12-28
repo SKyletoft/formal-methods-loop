@@ -63,7 +63,7 @@ def color_enabled():
 def _clear_status_locked():
     global STATUS_WIDTH
     if STATUS_WIDTH:
-        sys.stdout.write("\r" + " " * max(STATUS_WIDTH, 120) + "\r")
+        sys.stdout.write("\r" + " " * STATUS_WIDTH + "\r")
         sys.stdout.flush()
         STATUS_WIDTH = 0
 
