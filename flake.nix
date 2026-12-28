@@ -22,14 +22,6 @@
 					rustc = rustToolchain;
 				};
 
-				cargoVendor = pkgs.runCommand "fmloop-cargo-vendor" {
-					nativeBuildInputs = [ pkgs.gnutar pkgs.gzip ];
-				} ''
-					mkdir -p $out
-					tar -xzf ${./vendor.tar.gz} -C $out --strip-components=1
-					cp ${./Cargo.lock} $out/Cargo.lock
-				'';
-
 				devBuildInputs = [
 					rustToolchain
 					pkgs.git
@@ -44,7 +36,6 @@
 					version = "0.1.0";
 					src = ./.;
 					cargoLock.lockFile = ./Cargo.lock;
-					cargoDeps = cargoVendor;
 					nativeBuildInputs = [ pkgs.git ];
 					meta.mainProgram = "fmloop";
 				};

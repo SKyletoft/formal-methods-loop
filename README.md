@@ -97,5 +97,5 @@ nix build .
 nix build .#checks.tests
 ```
 
-The build vendors crates in `vendor.tar.gz` (used by the Nix build via
-`cargoDeps`) and uses rust-overlay toolchain `1.99.0`.
+Dependencies are resolved from `Cargo.lock` by Cargo/Nix like a normal Rust
+project. The flake uses rust-overlay toolchain `1.99.0`.
