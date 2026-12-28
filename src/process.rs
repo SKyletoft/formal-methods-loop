@@ -93,24 +93,85 @@ fn read_stream<R: Read + Send + 'static>(
 	thread::spawn(move || {
 		let mut reader = BufReader::new(stream);
 		let mut collected = String::new();
-		let mut raw = Vec::new();
+		let mut pending_utf8: Vec<u8> = Vec::new();
+		let mut pending_line = String::new();
+		let tui = echo_handle
+			.as_ref()
+			.map(|(display, _)| display.tui_active())
+			.unwrap_or(false);
+
+		let mut emit_text = |text: &str, collected: &mut String| {
+			push_capped(collected, text, MAX_CAPTURE);
+			let Some((display, target)) = &echo_handle else {
+				return;
+			};
+			if tui {
+				// Send chunks immediately; the TUI reassembles partial lines.
+				match target {
+					Some((label, color)) => display.stream_chunk(label, *color, text),
+					None => display.system_chunk(text),
+				}
+			} else {
+				pending_line.push_str(text);
+				while let Some(pos) = pending_line.find('\n') {
+					let line: String = pending_line.drain(..=pos).collect();
+					let line = line.trim_end_matches(['\r', '\n']).to_string();
+					match target {
+						Some((label, color)) => display.task_line(label, *color, &line),
+						None => display.system_raw(&line),
+					}
+				}
+			}
+		};
+
+		let mut buf = [0u8; 8192];
 		loop {
-			raw.clear();
-			match reader.read_until(b'\n', &mut raw) {
+			match reader.read(&mut buf) {
 				Ok(0) => break,
-				Ok(_) => {
-					let line = String::from_utf8_lossy(&raw);
-					let line = line.trim_end_matches(['\r', '\n']);
-					push_capped(&mut collected, line, MAX_CAPTURE);
-					collected.push('\n');
-					if let Some((display, target)) = &echo_handle {
-						match target {
-							Some((label, color)) => display.task_line(label, *color, line),
-							None => display.system_raw(line),
+				Ok(n) => {
+					pending_utf8.extend_from_slice(&buf[..n]);
+					loop {
+						let (valid, invalid) = match std::str::from_utf8(&pending_utf8) {
+							Ok(s) => (s.len(), 0),
+							Err(err) => match err.error_len() {
+								Some(len) => (err.valid_up_to(), len),
+								None => (err.valid_up_to(), usize::MAX),
+							},
+						};
+						if valid > 0 {
+							let text = std::str::from_utf8(&pending_utf8[..valid]).unwrap_or("");
+							emit_text(text, &mut collected);
 						}
+						if invalid == usize::MAX {
+							// Incomplete UTF-8 sequence at the end; wait for more bytes.
+							if valid > 0 {
+								pending_utf8.drain(..valid);
+							}
+							break;
+						}
+						if invalid > 0 {
+							emit_text("\u{FFFD}", &mut collected);
+							pending_utf8.drain(..valid + invalid);
+							continue;
+						}
+						pending_utf8.drain(..valid);
+						break;
 					}
 				}
 				Err(_) => break,
+			}
+		}
+		if !pending_utf8.is_empty() {
+			let text = String::from_utf8_lossy(&pending_utf8).to_string();
+			emit_text(&text, &mut collected);
+		}
+		if !tui && !pending_line.is_empty() {
+			let line = pending_line.trim_end_matches(['\r', '\n']).to_string();
+			if let Some((display, target)) = &echo_handle {
+				match target {
+					Some((label, color)) => display.task_line(label, *color, &line),
+					None => display.system_raw(&line),
+				}
 			}
 		}
 		collected
@@ -333,5 +394,64 @@ mod more_tests {
 		assert!(output.stderr.contains("err"));
 		assert!(!output.timed_out);
 		assert!(!output.stopped);
+	}
+}
+
+#[cfg(test)]
+mod streaming_tests {
+	use super::*;
+	use crate::display::UiEvent;
+	use std::sync::mpsc;
+	use std::time::Instant;
+
+	#[test]
+	fn tui_gets_partial_output_before_command_finishes() {
+		let (tx, rx) = mpsc::channel();
+		let display = Display::new(None);
+		display.set_tui(Some(tx));
+		let logger = TaskLogger::new(&display, "task", 0);
+		let dir = crate::util::TempDir::new("proc-live").unwrap();
+		let stop = Arc::new(StopState::new());
+		let work = dir.path().to_path_buf();
+		let display_thread = display.clone();
+		let logger_thread = logger.clone();
+		let stop_thread = stop.clone();
+		let handle = thread::spawn(move || {
+			let mut spec = RunSpec::new(
+				"sh",
+				vec![
+					"-c".into(),
+					"printf partial; sleep 0.8; printf ' done\\n'".into(),
+				],
+				&work,
+			);
+			spec.echo = true;
+			spec.log_cmd = false;
+			run_command(spec, &display_thread, Some(&logger_thread), &stop_thread).unwrap()
+		});
+		let started = Instant::now();
+		let mut saw_partial = false;
+		while started.elapsed() < Duration::from_millis(600) {
+			match rx.recv_timeout(Duration::from_millis(150)) {
+				Ok(UiEvent::Output { text, .. }) | Ok(UiEvent::Line { text, .. }) => {
+					if text.contains("partial") {
+						saw_partial = true;
+						break;
+					}
+				}
+				Ok(_) => {}
+				Err(_) => {}
+			}
+		}
+		assert!(
+			saw_partial,
+			"partial output must reach the TUI before the command exits"
+		);
+		assert!(
+			started.elapsed() < Duration::from_millis(700),
+			"output arrived too late: {:?}",
+			started.elapsed()
+		);
+		let _ = handle.join();
 	}
 }

@@ -29,6 +29,12 @@ pub enum UiEvent {
 		color: usize,
 		text: String,
 	},
+	/// Raw output chunk (possibly a partial line), streamed immediately.
+	Output {
+		label: String,
+		color: usize,
+		text: String,
+	},
 	Close {
 		label: String,
 	},
@@ -287,6 +293,36 @@ impl Display {
 			.unwrap_or_else(|e| e.into_inner());
 		Self::clear_status_locked(&mut lock);
 		println!("{rendered}");
+	}
+
+	/// Stream a raw output chunk to the TUI immediately without waiting for a
+	/// newline. In headless mode this falls back to line printing.
+	pub fn stream_chunk(&self, label: &str, color: usize, text: &str) {
+		if self.tui_active() {
+			if let Ok(guard) = self.inner.tui.lock() {
+				if let Some(tx) = guard.as_ref() {
+					let _ = tx.send(UiEvent::Output {
+						label: label.to_string(),
+						color,
+						text: text.to_string(),
+					});
+				}
+			}
+			return;
+		}
+		self.task_line(label, color, text.trim_end_matches(['\r', '\n']));
+	}
+
+	pub fn system_chunk(&self, text: &str) {
+		if self.tui_active() {
+			if let Ok(guard) = self.inner.tui.lock() {
+				if let Some(tx) = guard.as_ref() {
+					let _ = tx.send(UiEvent::System(text.to_string()));
+				}
+			}
+			return;
+		}
+		self.system_raw(text.trim_end_matches(['\r', '\n']));
 	}
 
 	pub fn task_open(&self, label: &str, color: usize) {

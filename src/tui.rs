@@ -39,7 +39,25 @@ struct Pane {
 	label: String,
 	color: usize,
 	lines: VecDeque<String>,
+	partial: String,
 	done: bool,
+}
+
+fn push_into_pane(pane: &mut Pane, text: &str) {
+	for ch in text.chars() {
+		match ch {
+			'\n' | '\r' => {
+				if !pane.partial.is_empty() {
+					let line = std::mem::take(&mut pane.partial);
+					pane.lines.push_back(line);
+				}
+			}
+			_ => pane.partial.push(ch),
+		}
+	}
+	while pane.lines.len() > 2000 {
+		pane.lines.pop_front();
+	}
 }
 
 struct TermRestore;
@@ -84,10 +102,13 @@ fn draw_pane(frame: &mut Frame, area: Rect, pane: &Pane) {
 		.title(title);
 	let inner_height = area.height.saturating_sub(2) as usize;
 	let inner_width = area.width.saturating_sub(2) as usize;
-	let start = pane.lines.len().saturating_sub(inner_height);
-	let visible: Vec<String> = pane
-		.lines
-		.iter()
+	let mut all_lines: Vec<&str> = pane.lines.iter().map(|s| s.as_str()).collect();
+	if !pane.partial.is_empty() {
+		all_lines.push(&pane.partial);
+	}
+	let start = all_lines.len().saturating_sub(inner_height);
+	let visible: Vec<String> = all_lines
+		.into_iter()
 		.skip(start)
 		.map(|line| truncate_chars(line, inner_width))
 		.collect();
@@ -154,29 +175,49 @@ fn handle_event(panes: &mut Vec<Pane>, notice: &mut String, max_parallel: usize,
 					label,
 					color,
 					lines: VecDeque::new(),
+					partial: String::new(),
 					done: false,
 				});
 			}
 		}
 		UiEvent::Line { label, color, text } => {
 			if let Some(pane) = panes.iter_mut().find(|p| p.label == label) {
-				pane.lines.push_back(text);
-				if pane.lines.len() > 2000 {
-					pane.lines.pop_front();
-				}
+				push_into_pane(pane, &text);
+				push_into_pane(pane, "\n");
 			} else {
-				let mut lines = VecDeque::new();
-				lines.push_back(text);
-				panes.push(Pane {
+				let mut pane = Pane {
 					label,
 					color,
-					lines,
+					lines: VecDeque::new(),
+					partial: String::new(),
 					done: false,
-				});
+				};
+				push_into_pane(&mut pane, &text);
+				push_into_pane(&mut pane, "\n");
+				panes.push(pane);
+			}
+		}
+		UiEvent::Output { label, color, text } => {
+			if let Some(pane) = panes.iter_mut().find(|p| p.label == label) {
+				push_into_pane(pane, &text);
+			} else {
+				let mut pane = Pane {
+					label,
+					color,
+					lines: VecDeque::new(),
+					partial: String::new(),
+					done: false,
+				};
+				push_into_pane(&mut pane, &text);
+				panes.push(pane);
 			}
 		}
 		UiEvent::Close { label } => {
 			if let Some(pane) = panes.iter_mut().find(|p| p.label == label) {
+				if !pane.partial.is_empty() {
+					let line = std::mem::take(&mut pane.partial);
+					pane.lines.push_back(line);
+				}
 				pane.done = true;
 			}
 			let limit = (max_parallel * 2).max(6);
@@ -256,7 +297,7 @@ pub fn run(ctx: Context) -> Result<i32, Error> {
 				}
 				finished_seen = true;
 			}
-			if event::poll(Duration::from_millis(50))? {
+			if event::poll(Duration::from_millis(16))? {
 				if let Event::Key(key) = event::read()? {
 					if key.kind == KeyEventKind::Press
 						&& key.modifiers.contains(KeyModifiers::CONTROL)
