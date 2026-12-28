@@ -6,7 +6,10 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use crossterm::event::{self, Event, KeyCode, KeyEventKind, KeyModifiers};
+use crossterm::event::{
+	self, DisableMouseCapture, EnableMouseCapture, Event, KeyCode, KeyEventKind, KeyModifiers,
+	MouseEvent, MouseEventKind,
+};
 use crossterm::execute;
 use crossterm::terminal::{
 	EnterAlternateScreen, LeaveAlternateScreen, disable_raw_mode, enable_raw_mode,
@@ -41,6 +44,8 @@ struct Pane {
 	lines: VecDeque<String>,
 	partial: String,
 	done: bool,
+	/// Lines scrolled back from the bottom (0 follows live output).
+	scroll: usize,
 }
 
 fn push_into_pane(pane: &mut Pane, text: &str) {
@@ -65,7 +70,7 @@ struct TermRestore;
 impl Drop for TermRestore {
 	fn drop(&mut self) {
 		let _ = disable_raw_mode();
-		let _ = execute!(io::stdout(), LeaveAlternateScreen);
+		let _ = execute!(io::stdout(), DisableMouseCapture, LeaveAlternateScreen);
 	}
 }
 
@@ -95,7 +100,12 @@ fn draw_pane(frame: &mut Frame, area: Rect, pane: &Pane) {
 		color_for(pane.color)
 	};
 	let title_width = area.width.saturating_sub(2) as usize;
-	let title = truncate_chars(&pane.label, title_width);
+	let title = if pane.scroll > 0 {
+		format!("{} (scroll {})", pane.label, pane.scroll)
+	} else {
+		pane.label.clone()
+	};
+	let title = truncate_chars(&title, title_width);
 	let block = Block::default()
 		.borders(Borders::ALL)
 		.border_style(Style::default().fg(border_color))
@@ -106,7 +116,10 @@ fn draw_pane(frame: &mut Frame, area: Rect, pane: &Pane) {
 	if !pane.partial.is_empty() {
 		all_lines.push(&pane.partial);
 	}
-	let start = all_lines.len().saturating_sub(inner_height);
+	let total = all_lines.len();
+	let max_scroll = total.saturating_sub(inner_height);
+	let scroll = pane.scroll.min(max_scroll);
+	let start = total.saturating_sub(inner_height + scroll);
 	let visible: Vec<String> = all_lines
 		.into_iter()
 		.skip(start)
@@ -114,6 +127,64 @@ fn draw_pane(frame: &mut Frame, area: Rect, pane: &Pane) {
 		.collect();
 	let paragraph = Paragraph::new(visible.join("\n")).block(block);
 	frame.render_widget(paragraph, area);
+}
+
+fn pane_rects(area: Rect, count: usize) -> Vec<Rect> {
+	if count == 0 {
+		return Vec::new();
+	}
+	let chunks = Layout::vertical([
+		Constraint::Min(1),
+		Constraint::Length(1),
+		Constraint::Length(1),
+	])
+	.split(area);
+	let (cols, rows) = grid_dimensions(count);
+	let row_rects =
+		Layout::vertical(vec![Constraint::Ratio(1, rows as u32); rows]).split(chunks[0]);
+	let mut rects = Vec::with_capacity(count);
+	for r in 0..rows {
+		let col_rects =
+			Layout::horizontal(vec![Constraint::Ratio(1, cols as u32); cols]).split(row_rects[r]);
+		for c in 0..cols {
+			if rects.len() >= count {
+				break;
+			}
+			rects.push(col_rects[c]);
+		}
+	}
+	rects
+}
+
+fn pane_total_lines(pane: &Pane) -> usize {
+	pane.lines.len() + usize::from(!pane.partial.is_empty())
+}
+
+fn scroll_pane(pane: &mut Pane, up: bool, amount: usize, inner_height: usize) {
+	let max_scroll = pane_total_lines(pane).saturating_sub(inner_height);
+	if up {
+		pane.scroll = (pane.scroll + amount).min(max_scroll);
+	} else {
+		pane.scroll = pane.scroll.saturating_sub(amount);
+	}
+}
+
+fn handle_mouse(panes: &mut [Pane], screen: Rect, mouse: MouseEvent) {
+	let rects = pane_rects(screen, panes.len());
+	let Some(index) = rects.iter().position(|rect| {
+		mouse.column >= rect.x
+			&& mouse.column < rect.x + rect.width
+			&& mouse.row >= rect.y
+			&& mouse.row < rect.y + rect.height
+	}) else {
+		return;
+	};
+	let inner_height = rects[index].height.saturating_sub(2) as usize;
+	match mouse.kind {
+		MouseEventKind::ScrollUp => scroll_pane(&mut panes[index], true, 3, inner_height),
+		MouseEventKind::ScrollDown => scroll_pane(&mut panes[index], false, 3, inner_height),
+		_ => {}
+	}
 }
 
 fn draw(frame: &mut Frame, panes: &[Pane], status: &str, notice: &str) {
@@ -128,19 +199,8 @@ fn draw(frame: &mut Frame, panes: &[Pane], status: &str, notice: &str) {
 			Paragraph::new("waiting for tasks...").block(Block::default().borders(Borders::ALL));
 		frame.render_widget(waiting, chunks[0]);
 	} else {
-		let (cols, rows) = grid_dimensions(panes.len());
-		let row_rects =
-			Layout::vertical(vec![Constraint::Ratio(1, rows as u32); rows]).split(chunks[0]);
-		for r in 0..rows {
-			let col_rects = Layout::horizontal(vec![Constraint::Ratio(1, cols as u32); cols])
-				.split(row_rects[r]);
-			for c in 0..cols {
-				let idx = r * cols + c;
-				if idx >= panes.len() {
-					break;
-				}
-				draw_pane(frame, col_rects[c], &panes[idx]);
-			}
+		for (idx, rect) in pane_rects(frame.area(), panes.len()).iter().enumerate() {
+			draw_pane(frame, *rect, &panes[idx]);
 		}
 	}
 	let notice_paragraph =
@@ -177,6 +237,7 @@ fn handle_event(panes: &mut Vec<Pane>, notice: &mut String, max_parallel: usize,
 					lines: VecDeque::new(),
 					partial: String::new(),
 					done: false,
+					scroll: 0,
 				});
 			}
 		}
@@ -191,6 +252,7 @@ fn handle_event(panes: &mut Vec<Pane>, notice: &mut String, max_parallel: usize,
 					lines: VecDeque::new(),
 					partial: String::new(),
 					done: false,
+					scroll: 0,
 				};
 				push_into_pane(&mut pane, &text);
 				push_into_pane(&mut pane, "\n");
@@ -207,6 +269,7 @@ fn handle_event(panes: &mut Vec<Pane>, notice: &mut String, max_parallel: usize,
 					lines: VecDeque::new(),
 					partial: String::new(),
 					done: false,
+					scroll: 0,
 				};
 				push_into_pane(&mut pane, &text);
 				panes.push(pane);
@@ -290,7 +353,7 @@ pub fn run(ctx: Context) -> Result<i32, Error> {
 	let ui_result: Result<(), Error> = (|| {
 		enable_raw_mode()?;
 		let mut stdout = io::stdout();
-		execute!(stdout, EnterAlternateScreen)?;
+		execute!(stdout, EnterAlternateScreen, EnableMouseCapture)?;
 		let _restore = TermRestore;
 		let backend = CrosstermBackend::new(stdout);
 		let mut terminal = Terminal::new(backend)?;
@@ -317,12 +380,21 @@ pub fn run(ctx: Context) -> Result<i32, Error> {
 				finished_seen = true;
 			}
 			if event::poll(Duration::from_millis(16))? {
-				if let Event::Key(key) = event::read()? {
-					if key.kind == KeyEventKind::Press {
-						if let Some(message) = handle_control_key(&stop, key.code, key.modifiers) {
-							notice = message;
+				match event::read()? {
+					Event::Key(key) => {
+						if key.kind == KeyEventKind::Press {
+							if let Some(message) =
+								handle_control_key(&stop, key.code, key.modifiers)
+							{
+								notice = message;
+							}
 						}
 					}
+					Event::Mouse(mouse) => {
+						let (width, height) = crossterm::terminal::size()?;
+						handle_mouse(&mut panes, Rect::new(0, 0, width, height), mouse);
+					}
+					_ => {}
 				}
 			}
 		}
@@ -443,5 +515,54 @@ mod key_tests {
 		let stop = StopState::new();
 		assert!(handle_control_key(&stop, KeyCode::Char('q'), KeyModifiers::NONE).is_none());
 		assert!(!stop.is_requested());
+	}
+}
+
+#[cfg(test)]
+mod mouse_tests {
+	use super::*;
+
+	#[test]
+	fn wheel_scrolls_pane_under_cursor() {
+		let pane = Pane {
+			label: "task".into(),
+			color: 0,
+			lines: (0..20).map(|i| format!("line {i}")).collect(),
+			partial: String::new(),
+			done: false,
+			scroll: 0,
+		};
+		let mut panes = vec![pane];
+		let screen = Rect::new(0, 0, 80, 12);
+		let scroll = |kind| MouseEvent {
+			kind,
+			column: 5,
+			row: 2,
+			modifiers: KeyModifiers::NONE,
+		};
+		handle_mouse(&mut panes, screen, scroll(MouseEventKind::ScrollUp));
+		assert_eq!(panes[0].scroll, 3);
+		handle_mouse(&mut panes, screen, scroll(MouseEventKind::ScrollUp));
+		assert_eq!(panes[0].scroll, 6);
+		handle_mouse(&mut panes, screen, scroll(MouseEventKind::ScrollDown));
+		assert_eq!(panes[0].scroll, 3);
+		// Clamped to the top of the buffer.
+		for _ in 0..20 {
+			handle_mouse(&mut panes, screen, scroll(MouseEventKind::ScrollUp));
+		}
+		assert_eq!(panes[0].scroll, 12);
+		// Scrolling outside the pane (on the status bar) does nothing.
+		let before = panes[0].scroll;
+		handle_mouse(
+			&mut panes,
+			screen,
+			MouseEvent {
+				kind: MouseEventKind::ScrollUp,
+				column: 5,
+				row: 11,
+				modifiers: KeyModifiers::NONE,
+			},
+		);
+		assert_eq!(panes[0].scroll, before);
 	}
 }
