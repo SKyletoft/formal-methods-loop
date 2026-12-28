@@ -8,7 +8,7 @@ from pathlib import Path
 
 from config import ROOT
 from display import command_line, fail, log, log_prompt, log_session_status
-from errors import ConnectionFailure, TaskFailure, is_connection_error
+from errors import API_ERROR_RE, ConnectionFailure, TaskFailure, is_connection_error
 from gitops import model_trailer, run, run_async
 
 ALL_TOOLS = (
@@ -347,69 +347,23 @@ def _prepare_call(
     return cmd, env, backend
 
 
-def _json_error(data):
-    if isinstance(data, dict):
-        if (
-            data.get("error")
-            or data.get("is_error")
-            or data.get("success") is False
-            or data.get("ok") is False
-        ):
-            return True
-        if "error" in str(data.get("type", "")).lower():
-            return True
-        status = data.get("status", data.get("code"))
-        if isinstance(status, int) and status >= 400:
-            return True
-        if isinstance(status, str):
-            if status.isdigit() and int(status) >= 400:
-                return True
-            if status.lower() in {"error", "failed", "failure"}:
-                return True
-        message = data.get("message")
-        if isinstance(message, str) and is_connection_error(message):
-            return True
-        return any(_json_error(value) for value in data.values())
-    if isinstance(data, list):
-        return any(_json_error(value) for value in data)
-    return False
-
-
 # A backend prefixes API errors with a short single-line header, e.g.
 # "API error (403): {...}". Anything longer or multiline in front of the
-# JSON is model prose, not an error header.
+# header is model prose, not an error.
 _MAX_ERROR_PREFIX = 120
 
 
 def _api_error_issue(text):
-    """True when the whole text is a short single-line prefix plus one JSON
-    value shaped like an API error response. Model replies that merely
-    contain JSON examples (with error fields or connection words) are not
-    errors: the JSON must be the entire response."""
+    """True only when the response starts with a clear backend API error
+    header, e.g. "API error (403): {...}" or
+    "sub-agent error: API error (404): ...". Model replies that merely
+    mention or quote API errors are not errors."""
     stripped = text.strip()
-    if not stripped:
+    match = API_ERROR_RE.search(stripped)
+    if not match:
         return False
-    index = 0
-    while index < len(stripped) and stripped[index] not in "{[":
-        index += 1
-    if index == len(stripped):
-        try:
-            data = json.loads(stripped)
-        except (json.JSONDecodeError, ValueError):
-            return False
-        return isinstance(data, str) and is_connection_error(data)
-    prefix = stripped[:index]
-    if "\n" in prefix or len(prefix) > _MAX_ERROR_PREFIX:
-        return False
-    try:
-        data, end = json.JSONDecoder().raw_decode(stripped[index:])
-    except (json.JSONDecodeError, ValueError):
-        return False
-    if stripped[index + end:].strip():
-        return False
-    if isinstance(data, str):
-        return is_connection_error(data)
-    return _json_error(data)
+    prefix = stripped[:match.start()]
+    return "\n" not in prefix and len(prefix) <= _MAX_ERROR_PREFIX
 
 
 def _failure_connection_issue(error, cwd):
@@ -426,7 +380,7 @@ def _failure_connection_issue(error, cwd):
             output = message.split(":\n", 1)[1]
         else:
             output = message
-    return _api_error_issue(output) or is_connection_error(output)
+    return is_connection_error(output)
 
 
 def _check_output(result, backend):

@@ -351,13 +351,18 @@ class ClaudeCallTests(unittest.TestCase):
 
 
 class ConnectionOutputTests(unittest.TestCase):
-    def test_maki_json_error_output_raises_connection_failure(self):
+    def test_bare_json_error_output_is_not_connection_failure(self):
+        stdout = '{"type":"error","error":{"message":"upstream failed"}}\n'
+        output, _, _ = call_runtime(model="openrouter/base", stdout=stdout)
+        self.assertEqual(output, stdout.strip())
+
+    def test_subagent_prefixed_api_error_is_connection_failure(self):
         with self.assertRaises(ConnectionFailure) as caught:
             call_runtime(
                 model="openrouter/base",
-                stdout='{"type":"error","error":{"message":"upstream failed"}}\n',
+                stdout='sub-agent error: API error (404): {"error":"missing"}\n',
             )
-        self.assertIn("upstream failed", str(caught.exception))
+        self.assertIn("API error (404)", str(caught.exception))
 
     def test_prefixed_api_error_json_is_connection_failure(self):
         with self.assertRaises(ConnectionFailure) as caught:
@@ -374,7 +379,25 @@ class ConnectionOutputTests(unittest.TestCase):
                 stdout='API error (429): {"code":429,"message":"rate limited"}\n',
             )
 
-    def test_maki_failed_call_with_json_error_is_connection_failure(self):
+    def test_maki_failed_call_with_api_error_is_connection_failure(self):
+        with tempfile.TemporaryDirectory() as directory:
+            make_state(directory, model="openrouter/base")
+            with patch.dict(os.environ, {"XDG_STATE_HOME": directory}):
+                with maki.Maki() as runtime:
+                    error = TaskFailure(
+                        'maki failed in /tmp:\n'
+                        'API error (503): {"error":{"message":"upstream failed"}}'
+                    )
+                    with (
+                        patch.object(maki, "MAKI", runtime),
+                        patch.object(maki, "run", side_effect=error),
+                        patch.object(maki, "log_prompt"),
+                        redirect_stdout(io.StringIO()),
+                    ):
+                        with self.assertRaises(ConnectionFailure):
+                            maki.call_maki("do the task", "exec")
+
+    def test_maki_failed_call_with_bare_json_error_is_not_connection_failure(self):
         with tempfile.TemporaryDirectory() as directory:
             make_state(directory, model="openrouter/base")
             with patch.dict(os.environ, {"XDG_STATE_HOME": directory}):
@@ -389,15 +412,18 @@ class ConnectionOutputTests(unittest.TestCase):
                         patch.object(maki, "log_prompt"),
                         redirect_stdout(io.StringIO()),
                     ):
-                        with self.assertRaises(ConnectionFailure):
+                        with self.assertRaises(TaskFailure) as caught:
                             maki.call_maki("do the task", "exec")
+                    self.assertNotIsInstance(caught.exception, ConnectionFailure)
 
-    def test_maki_json_connection_message_raises_connection_failure(self):
-        with self.assertRaises(ConnectionFailure):
-            call_runtime(
-                model="openrouter/base",
-                stdout='{"message":"connection refused"}\n',
-            )
+    def test_maki_json_connection_message_is_not_an_error(self):
+        stdout = '{"message":"connection refused"}\n'
+        output, _, _ = call_runtime(model="openrouter/base", stdout=stdout)
+        self.assertEqual(output, stdout.strip())
+
+    def test_dashes_output_is_not_an_error(self):
+        output, _, _ = call_runtime(model="openrouter/base", stdout="---\n")
+        self.assertEqual(output, "---")
 
     def test_plain_output_mentioning_connection_is_not_an_error(self):
         output, _, _ = call_runtime(
@@ -433,7 +459,23 @@ class ConnectionOutputTests(unittest.TestCase):
         output, _, _ = call_runtime(model="openrouter/base", stdout=stdout)
         self.assertEqual(output, stdout.strip())
 
-    def test_failed_call_output_attribute_with_connection_message(self):
+    def test_failed_call_output_attribute_with_api_error_is_connection_failure(self):
+        with tempfile.TemporaryDirectory() as directory:
+            make_state(directory, model="openrouter/base")
+            with patch.dict(os.environ, {"XDG_STATE_HOME": directory}):
+                with maki.Maki() as runtime:
+                    error = TaskFailure("maki failed in /tmp:\nwarning: API error (500): boom")
+                    error.output = "warning: API error (500): boom"
+                    with (
+                        patch.object(maki, "MAKI", runtime),
+                        patch.object(maki, "run", side_effect=error),
+                        patch.object(maki, "log_prompt"),
+                        redirect_stdout(io.StringIO()),
+                    ):
+                        with self.assertRaises(ConnectionFailure):
+                            maki.call_maki("do the task", "exec")
+
+    def test_failed_call_output_attribute_with_connection_message_is_not_failure(self):
         with tempfile.TemporaryDirectory() as directory:
             make_state(directory, model="openrouter/base")
             with patch.dict(os.environ, {"XDG_STATE_HOME": directory}):
@@ -446,8 +488,9 @@ class ConnectionOutputTests(unittest.TestCase):
                         patch.object(maki, "log_prompt"),
                         redirect_stdout(io.StringIO()),
                     ):
-                        with self.assertRaises(ConnectionFailure):
+                        with self.assertRaises(TaskFailure) as caught:
                             maki.call_maki("do the task", "exec")
+                    self.assertNotIsInstance(caught.exception, ConnectionFailure)
 
     def test_connection_word_in_prompt_only_is_not_connection_failure(self):
         with tempfile.TemporaryDirectory() as directory:

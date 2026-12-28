@@ -1532,7 +1532,9 @@ class ConnectionIssueTests(unittest.IsolatedAsyncioTestCase):
             patch.object(
                 workflow,
                 "idle_tasks",
-                side_effect=TaskFailure("error: connection refused"),
+                side_effect=TaskFailure(
+                    'error: API error (503): {"message":"connection refused"}'
+                ),
             ) as idle,
             redirect_stdout(captured),
         ):
