@@ -684,7 +684,10 @@ class ExecuteAndReviewTests(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual(result, workflow.ALREADY_IMPLEMENTED)
         self.assertFalse(static_checks.call_args.args[1])
-        self.assertIn("already implemented", check.call_args_list[0].args[0])
+        review_prompt = check.call_args_list[0].args[0]
+        self.assertIn("already implemented", review_prompt)
+        self.assertIn("production code", review_prompt)
+        self.assertIn("Only tests and proofs", review_prompt)
 
     async def test_deviant_already_implemented_markers_are_detected(self):
         deviant_replies = [

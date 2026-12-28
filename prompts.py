@@ -91,7 +91,10 @@ REVIEW_STATE = (
 ALREADY_IMPLEMENTED_REVIEW = (
     "\n\nThe executor reported that the functionality was already implemented, "
     "so the tests are expected to pass and the implementation stage will be "
-    "skipped."
+    "skipped. Do not take that claim on trust: check the diff and reject if "
+    "it is false or if any production code was changed. Only tests and proofs "
+    "may have been added; reject if production code was modified or if tests "
+    "or proofs were weakened to pass."
 )
 RETRY_STATE = (
     "Task:\n{task}\n\nPlan:\n{plan}\n\n"
