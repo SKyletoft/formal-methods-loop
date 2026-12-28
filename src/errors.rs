@@ -120,12 +120,12 @@ impl StopState {
 
 	/// True when stopping gracefully or immediately.
 	pub fn is_requested(&self) -> bool {
-		self.requested.load(Ordering::SeqCst) || signal_received()
+		self.requested.load(Ordering::SeqCst) || SIGNAL_CANCEL.load(Ordering::SeqCst)
 	}
 
-	/// True only for immediate cancellation (fatal error / hard stop).
+	/// True only for immediate cancellation (fatal error / Ctrl-C / Ctrl-Q).
 	pub fn is_cancelled(&self) -> bool {
-		self.cancelled.load(Ordering::SeqCst)
+		self.cancelled.load(Ordering::SeqCst) || SIGNAL_CANCEL.load(Ordering::SeqCst)
 	}
 
 	pub fn message(&self) -> Option<String> {
@@ -133,7 +133,7 @@ impl StopState {
 	}
 }
 
-static SIGNAL_STOP: AtomicBool = AtomicBool::new(false);
+static SIGNAL_CANCEL: AtomicBool = AtomicBool::new(false);
 
 #[cfg(unix)]
 unsafe extern "C" {
@@ -141,10 +141,11 @@ unsafe extern "C" {
 }
 
 extern "C" fn signal_handler(_sig: i32) {
-	SIGNAL_STOP.store(true, Ordering::SeqCst);
+	SIGNAL_CANCEL.store(true, Ordering::SeqCst);
 }
 
-/// Install graceful SIGINT/SIGTERM handlers that request a stop.
+/// Install SIGINT/SIGTERM handlers that immediately cancel running commands.
+/// Ctrl-D in headless mode is handled separately as a graceful stop.
 pub fn install_signal_handlers() {
 	#[cfg(unix)]
 	unsafe {
@@ -152,10 +153,6 @@ pub fn install_signal_handlers() {
 		signal(2, signal_handler);
 		signal(15, signal_handler);
 	}
-}
-
-pub fn signal_received() -> bool {
-	SIGNAL_STOP.load(Ordering::SeqCst)
 }
 
 pub fn close_reason(stop: &StopState, error: Option<&Error>) -> Option<String> {

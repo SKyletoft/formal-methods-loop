@@ -85,9 +85,9 @@ then rerun `fmloop`.
 
 ### Stopping
 
-- Headless: Ctrl-C or Ctrl-D gracefully stops dispatching new tasks and
-  interrupts running commands.
-- TUI: Ctrl-D or Ctrl-C requests the same stop.
+- Headless: Ctrl-D stops after the current task; Ctrl-C cancels immediately.
+- TUI: Ctrl-D waits for the current task to finish (`exit requested; stopping after current task`).
+- TUI: Ctrl-C or Ctrl-Q cancels immediately, killing running commands.
 
 ## Development
 

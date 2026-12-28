@@ -20,7 +20,7 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Paragraph};
 
 use crate::display::{TASK_COLOR_NAMES, UiEvent};
-use crate::errors::{Error, close_reason};
+use crate::errors::{Error, StopState, close_reason};
 use crate::workflow::{self, Context};
 
 pub fn grid_dimensions(count: usize) -> (usize, usize) {
@@ -237,6 +237,25 @@ fn handle_event(panes: &mut Vec<Pane>, notice: &mut String, max_parallel: usize,
 	}
 }
 
+/// Ctrl-D waits for the current task; Ctrl-C and Ctrl-Q cancel immediately.
+fn handle_control_key(stop: &StopState, code: KeyCode, modifiers: KeyModifiers) -> Option<String> {
+	if !modifiers.contains(KeyModifiers::CONTROL) {
+		return None;
+	}
+	match code {
+		KeyCode::Char('d') => {
+			stop.request(None);
+			Some("exit requested; stopping after current task".to_string())
+		}
+		KeyCode::Char('c') | KeyCode::Char('q') => {
+			let message = "exit requested; cancelling immediately".to_string();
+			stop.cancel(Some(message.clone()));
+			Some(message)
+		}
+		_ => None,
+	}
+}
+
 fn drain_events(
 	rx: &Receiver<UiEvent>,
 	panes: &mut Vec<Pane>,
@@ -299,15 +318,9 @@ pub fn run(ctx: Context) -> Result<i32, Error> {
 			}
 			if event::poll(Duration::from_millis(16))? {
 				if let Event::Key(key) = event::read()? {
-					if key.kind == KeyEventKind::Press
-						&& key.modifiers.contains(KeyModifiers::CONTROL)
-					{
-						match key.code {
-							KeyCode::Char('d') | KeyCode::Char('c') => {
-								stop.request(None);
-								notice = "exit requested; stopping after current task".to_string();
-							}
-							_ => {}
+					if key.kind == KeyEventKind::Press {
+						if let Some(message) = handle_control_key(&stop, key.code, key.modifiers) {
+							notice = message;
 						}
 					}
 				}
@@ -401,5 +414,34 @@ mod more_tests {
 		);
 		assert_eq!(notice, "last line");
 		assert_eq!(truncate_chars("abcdef", 3), "abc");
+	}
+}
+
+#[cfg(test)]
+mod key_tests {
+	use super::*;
+
+	#[test]
+	fn ctrl_d_waits_and_ctrl_c_q_cancel_immediately() {
+		let stop = StopState::new();
+		let msg = handle_control_key(&stop, KeyCode::Char('d'), KeyModifiers::CONTROL).unwrap();
+		assert!(msg.contains("stopping after current task"));
+		assert!(stop.is_requested());
+		assert!(!stop.is_cancelled());
+
+		let stop = StopState::new();
+		let msg = handle_control_key(&stop, KeyCode::Char('c'), KeyModifiers::CONTROL).unwrap();
+		assert!(msg.contains("cancelling immediately"));
+		assert!(stop.is_requested());
+		assert!(stop.is_cancelled());
+
+		let stop = StopState::new();
+		let msg = handle_control_key(&stop, KeyCode::Char('q'), KeyModifiers::CONTROL).unwrap();
+		assert!(msg.contains("cancelling immediately"));
+		assert!(stop.is_cancelled());
+
+		let stop = StopState::new();
+		assert!(handle_control_key(&stop, KeyCode::Char('q'), KeyModifiers::NONE).is_none());
+		assert!(!stop.is_requested());
 	}
 }
