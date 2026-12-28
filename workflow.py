@@ -513,12 +513,15 @@ async def run_task(task, base_branch, todo, seen, done, lock=None):
     with task_stage("explore"):
         async with _locked(lock):
             worktree, branch = await asyncio.to_thread(ensure_worktree, task, base_branch)
-        await asyncio.to_thread(cargo_docs, worktree)
-        await maki_plan(
-            prompts.EXPLORE.format(task=task),
-            cwd=worktree,
-            session_id=exploration_id,
-        )
+        docs = asyncio.create_task(asyncio.to_thread(cargo_docs, worktree))
+        try:
+            await maki_plan(
+                prompts.EXPLORE.format(task=task),
+                cwd=worktree,
+                session_id=exploration_id,
+            )
+        finally:
+            await docs
     with task_stage("plan"):
         plan = await plan_task(task, worktree, exploration_id)
     fork_id = exploration_id

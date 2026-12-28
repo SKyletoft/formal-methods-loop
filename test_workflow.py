@@ -1,6 +1,8 @@
 import asyncio
 import io
 import tempfile
+import threading
+import time
 import unittest
 from collections import deque
 from contextlib import redirect_stdout
@@ -1084,16 +1086,27 @@ class RunTaskTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(seen["plan"], seen["explore"])
         self.assertEqual(seen["execute"], [None, None])
 
-    async def test_cargo_docs_run_before_exploration(self):
+    async def test_cargo_docs_run_in_background_during_exploration(self):
         events = []
+        docs_started = threading.Event()
+        docs_finished = threading.Event()
 
         def docs(worktree):
-            events.append(("docs", worktree))
+            events.append(("docs-start", worktree))
+            docs_started.set()
+            allow_finish.wait(5)
+            docs_finished.set()
+            events.append(("docs-end", worktree))
 
         async def explore(prompt, cwd=None, session_id=None):
+            await asyncio.sleep(0.01)
+            self.assertTrue(docs_started.is_set())
+            self.assertFalse(docs_finished.is_set())
             events.append(("explore", cwd))
+            allow_finish.set()
             return ""
 
+        allow_finish = threading.Event()
         with (
             patch.object(workflow, "triage_task", return_value=None),
             patch.object(workflow, "cargo_docs", side_effect=docs),
@@ -1108,9 +1121,45 @@ class RunTaskTests(unittest.IsolatedAsyncioTestCase):
         ):
             await workflow.run_task("task", "master", deque(), set(), [])
 
-        self.assertEqual([name for name, _ in events], ["docs", "explore"])
-        self.assertEqual(events[0][1], Path("/tmp/worktree"))
-        self.assertEqual(events[1][1], Path("/tmp/worktree"))
+        self.assertEqual(
+            [(name, path) for name, path in events],
+            [
+                ("docs-start", Path("/tmp/worktree")),
+                ("explore", Path("/tmp/worktree")),
+                ("docs-end", Path("/tmp/worktree")),
+            ],
+        )
+
+    async def test_exploration_waits_for_background_cargo_docs_to_finish(self):
+        events = []
+
+        def docs(worktree):
+            time.sleep(0.05)
+            events.append("docs-end")
+
+        async def explore(prompt, cwd=None, session_id=None):
+            events.append("explore")
+            return ""
+
+        async def plan(task, worktree, exploration_id=None):
+            events.append("plan")
+            return "plan"
+
+        with (
+            patch.object(workflow, "triage_task", return_value=None),
+            patch.object(workflow, "cargo_docs", side_effect=docs),
+            patch.object(workflow, "maki_plan", side_effect=explore),
+            patch.object(
+                workflow, "ensure_worktree", return_value=(Path("/tmp/worktree"), "branch")
+            ),
+            patch.object(workflow, "plan_task", side_effect=plan),
+            patch.object(workflow, "execute_and_review"),
+            patch.object(workflow, "finalize"),
+            redirect_stdout(io.StringIO()),
+        ):
+            await workflow.run_task("task", "master", deque(), set(), [])
+
+        self.assertEqual(events, ["explore", "docs-end", "plan"])
 
     async def test_pointless_task_is_marked_done_without_running_stages(self):
         todo = deque(["task"])
