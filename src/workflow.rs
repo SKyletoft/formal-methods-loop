@@ -283,11 +283,13 @@ pub fn run_loop(ctx: Context) -> Result<i32, Error> {
 		let done_flag = done_flag.clone();
 		Some(thread::spawn(move || {
 			while !done_flag.load(Ordering::SeqCst) {
-				thread::sleep(Duration::from_secs(1));
-				if done_flag.load(Ordering::SeqCst) {
-					break;
+				display.print_status_line();
+				for _ in 0..10 {
+					if done_flag.load(Ordering::SeqCst) {
+						return;
+					}
+					thread::sleep(Duration::from_millis(100));
 				}
-				display.system(&display.session_status());
 			}
 		}))
 	} else {
@@ -452,6 +454,9 @@ pub fn run_loop(ctx: Context) -> Result<i32, Error> {
 	done_flag.store(true, Ordering::SeqCst);
 	if let Some(ticker) = ticker {
 		let _ = ticker.join();
+	}
+	if ctx.display.headless_tty() {
+		ctx.display.print_final_status();
 	}
 	if let Some(err) = fatal {
 		return Err(err);
