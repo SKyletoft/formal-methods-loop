@@ -1,0 +1,373 @@
+use std::collections::HashMap;
+use std::fs::{self, File, OpenOptions};
+use std::io::{IsTerminal, Write};
+use std::path::{Path, PathBuf};
+use std::sync::mpsc::Sender;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+pub const TASK_COLOR_NAMES: [&str; 6] = ["cyan", "magenta", "yellow", "green", "blue", "red"];
+pub const TASK_ANSI: [&str; 6] = ["36", "35", "33", "32", "34", "31"];
+pub const STAGE_ORDER: [&str; 7] = [
+	"triage",
+	"explore",
+	"plan",
+	"tests/proofs",
+	"implementation",
+	"finalize",
+	"recovery",
+];
+
+#[derive(Debug, Clone)]
+pub enum UiEvent {
+	Open {
+		label: String,
+		color: usize,
+	},
+	Line {
+		label: String,
+		color: usize,
+		text: String,
+	},
+	Close {
+		label: String,
+	},
+	System(String),
+}
+
+#[derive(Debug)]
+struct Stats {
+	started: Instant,
+	running: usize,
+	completed: usize,
+	aborted: usize,
+	retries: usize,
+	submissions_ok: usize,
+	stages: [usize; 7],
+}
+
+impl Default for Stats {
+	fn default() -> Self {
+		Self {
+			started: Instant::now(),
+			running: 0,
+			completed: 0,
+			aborted: 0,
+			retries: 0,
+			submissions_ok: 0,
+			stages: [0; 7],
+		}
+	}
+}
+
+#[derive(Clone)]
+pub struct Display {
+	inner: Arc<DisplayInner>,
+}
+
+struct DisplayInner {
+	tui: Mutex<Option<Sender<UiEvent>>>,
+	headless_tty: bool,
+	color: bool,
+	logs_dir: Option<PathBuf>,
+	stats: Mutex<Stats>,
+	stdout_lock: Mutex<()>,
+	task_files: Mutex<HashMap<String, Arc<Mutex<File>>>>,
+}
+
+impl Display {
+	pub fn new(root: Option<&Path>) -> Self {
+		let headless_tty = std::io::stdout().is_terminal();
+		let color = headless_tty && std::env::var_os("NO_COLOR").is_none();
+		let logs_dir = root.map(|r| r.join(".fmloop").join("logs"));
+		Self {
+			inner: Arc::new(DisplayInner {
+				tui: Mutex::new(None),
+				headless_tty,
+				color,
+				logs_dir,
+				stats: Mutex::new(Stats::default()),
+				stdout_lock: Mutex::new(()),
+				task_files: Mutex::new(HashMap::new()),
+			}),
+		}
+	}
+
+	pub fn headless_tty(&self) -> bool {
+		self.inner.headless_tty && !self.tui_active()
+	}
+
+	pub fn tui_active(&self) -> bool {
+		self.inner.tui.lock().map(|g| g.is_some()).unwrap_or(false)
+	}
+
+	pub fn set_tui(&self, sender: Option<Sender<UiEvent>>) {
+		if let Ok(mut guard) = self.inner.tui.lock() {
+			*guard = sender;
+		}
+	}
+
+	pub fn reset_stats(&self) {
+		if let Ok(mut stats) = self.inner.stats.lock() {
+			*stats = Stats::default();
+		}
+	}
+
+	pub fn record_submission_ok(&self) {
+		if let Ok(mut s) = self.inner.stats.lock() {
+			s.submissions_ok += 1;
+		}
+	}
+
+	pub fn record_completed(&self) {
+		if let Ok(mut s) = self.inner.stats.lock() {
+			s.completed += 1;
+		}
+	}
+
+	pub fn record_reject(&self, retry: bool) {
+		if let Ok(mut s) = self.inner.stats.lock() {
+			if retry {
+				s.retries += 1;
+			} else {
+				s.aborted += 1;
+			}
+		}
+	}
+
+	pub fn started_task(&self) -> RunningGuard {
+		if let Ok(mut s) = self.inner.stats.lock() {
+			s.running += 1;
+		}
+		RunningGuard {
+			display: self.clone(),
+		}
+	}
+
+	pub fn stage(&self, name: &'static str) -> StageGuard {
+		let index = STAGE_ORDER.iter().position(|s| *s == name);
+		if let Some(index) = index {
+			if let Ok(mut s) = self.inner.stats.lock() {
+				s.stages[index] += 1;
+			}
+		}
+		StageGuard {
+			display: self.clone(),
+			index,
+		}
+	}
+
+	pub fn session_status(&self) -> String {
+		let s = match self.inner.stats.lock() {
+			Ok(s) => s,
+			Err(_) => return String::new(),
+		};
+		let elapsed = s.started.elapsed().as_secs();
+		let (hours, minutes, seconds) = (elapsed / 3600, (elapsed % 3600) / 60, elapsed % 60);
+		let mut parts = vec![
+			format!("{hours}:{minutes:02}:{seconds:02}"),
+			"::".to_string(),
+			format!("completed={}", s.completed),
+			format!("aborted={}", s.aborted),
+			format!("running={}", s.running),
+		];
+		for (idx, stage) in STAGE_ORDER.iter().enumerate() {
+			if s.stages[idx] > 0 {
+				parts.push(format!("{stage}={}", s.stages[idx]));
+			}
+		}
+		parts.push(format!("ok={}", s.submissions_ok));
+		parts.push(format!("retry={}", s.retries));
+		parts.join(" ")
+	}
+
+	pub fn system(&self, message: &str) {
+		if self.tui_active() {
+			if let Ok(guard) = self.inner.tui.lock() {
+				if let Some(tx) = guard.as_ref() {
+					let _ = tx.send(UiEvent::System(message.to_string()));
+				}
+			}
+			return;
+		}
+		let _lock = self.inner.stdout_lock.lock();
+		println!("[loop] {message}");
+	}
+
+	pub fn system_raw(&self, text: &str) {
+		if self.tui_active() {
+			if let Ok(guard) = self.inner.tui.lock() {
+				if let Some(tx) = guard.as_ref() {
+					let _ = tx.send(UiEvent::System(text.to_string()));
+				}
+			}
+			return;
+		}
+		let _lock = self.inner.stdout_lock.lock();
+		println!("{text}");
+	}
+
+	pub fn task_line(&self, label: &str, color: usize, text: &str) {
+		if self.tui_active() {
+			if let Ok(guard) = self.inner.tui.lock() {
+				if let Some(tx) = guard.as_ref() {
+					for line in text.split('\n') {
+						let _ = tx.send(UiEvent::Line {
+							label: label.to_string(),
+							color,
+							text: line.to_string(),
+						});
+					}
+				}
+			}
+			return;
+		}
+		let _lock = self.inner.stdout_lock.lock();
+		let code = TASK_ANSI[color % TASK_ANSI.len()];
+		for line in text.split('\n') {
+			if self.inner.color {
+				println!("\x1b[{code}m[{label}]\x1b[0m {line}");
+			} else {
+				println!("[{label}] {line}");
+			}
+		}
+	}
+
+	pub fn task_open(&self, label: &str, color: usize) {
+		if self.tui_active() {
+			if let Ok(guard) = self.inner.tui.lock() {
+				if let Some(tx) = guard.as_ref() {
+					let _ = tx.send(UiEvent::Open {
+						label: label.to_string(),
+						color,
+					});
+				}
+			}
+		}
+	}
+
+	pub fn task_close(&self, label: &str) {
+		if self.tui_active() {
+			if let Ok(guard) = self.inner.tui.lock() {
+				if let Some(tx) = guard.as_ref() {
+					let _ = tx.send(UiEvent::Close {
+						label: label.to_string(),
+					});
+				}
+			}
+		}
+	}
+
+	fn task_file(&self, label: &str) -> Option<Arc<Mutex<File>>> {
+		let dir = self.inner.logs_dir.as_ref()?;
+		if let Ok(mut files) = self.inner.task_files.lock() {
+			if let Some(file) = files.get(label) {
+				return Some(file.clone());
+			}
+			if fs::create_dir_all(dir).is_err() {
+				return None;
+			}
+			let safe: String = label
+				.chars()
+				.map(|c| {
+					if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+						c
+					} else {
+						'-'
+					}
+				})
+				.collect();
+			let digest = crate::sha256::hex(label.as_bytes());
+			let path = dir.join(format!("{safe}-{}.log", &digest[..8]));
+			let file = OpenOptions::new()
+				.create(true)
+				.write(true)
+				.truncate(true)
+				.open(path)
+				.ok()?;
+			let file = Arc::new(Mutex::new(file));
+			files.insert(label.to_string(), file.clone());
+			return Some(file);
+		}
+		None
+	}
+}
+
+pub struct RunningGuard {
+	display: Display,
+}
+
+impl Drop for RunningGuard {
+	fn drop(&mut self) {
+		if let Ok(mut s) = self.display.inner.stats.lock() {
+			s.running = s.running.saturating_sub(1);
+		}
+	}
+}
+
+pub struct StageGuard {
+	display: Display,
+	index: Option<usize>,
+}
+
+impl Drop for StageGuard {
+	fn drop(&mut self) {
+		if let Some(index) = self.index {
+			if let Ok(mut s) = self.display.inner.stats.lock() {
+				s.stages[index] = s.stages[index].saturating_sub(1);
+			}
+		}
+	}
+}
+
+/// Per-task output sink: writes tagged lines to the terminal/TUI and also
+/// mirrors them into `.fmloop/logs/<task>.log`.
+#[derive(Clone)]
+pub struct TaskLogger {
+	pub display: Display,
+	pub label: String,
+	pub color: usize,
+	file: Option<Arc<Mutex<File>>>,
+}
+
+impl TaskLogger {
+	pub fn new(display: &Display, label: &str, color: usize) -> Self {
+		let file = display.task_file(label);
+		display.task_open(label, color);
+		Self {
+			display: display.clone(),
+			label: label.to_string(),
+			color,
+			file,
+		}
+	}
+
+	pub fn line(&self, text: &str) {
+		self.display.task_line(&self.label, self.color, text);
+		if let Some(file) = &self.file {
+			if let Ok(mut f) = file.lock() {
+				for line in text.split('\n') {
+					let _ = writeln!(f, "[{}] {line}", self.label);
+				}
+			}
+		}
+	}
+
+	pub fn prompt(&self, profile: &str, prompt: &str) {
+		self.line(&format!("--- {profile} prompt ---"));
+		self.line(prompt);
+	}
+
+	pub fn close(&self) {
+		self.display.task_close(&self.label);
+	}
+}
+
+pub fn timestamp() -> String {
+	let secs = SystemTime::now()
+		.duration_since(UNIX_EPOCH)
+		.unwrap_or(Duration::ZERO)
+		.as_secs();
+	let (h, m, s) = ((secs / 3600) % 24, (secs / 60) % 60, secs % 60);
+	format!("{h:02}:{m:02}:{s:02}")
+}
