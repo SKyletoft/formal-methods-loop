@@ -334,6 +334,7 @@ def cargo_docs(worktree):
         ["nix", "develop", "--command", "cargo", "doc", "--manifest-path", rel],
         cwd=worktree,
         check=False,
+        env={**os.environ, "RUSTDOCFLAGS": "-D warnings"},
         echo=False,
     )
     if result.returncode != 0:

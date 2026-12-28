@@ -98,6 +98,7 @@ class CargoDocsTests(unittest.TestCase):
                 ["nix", "develop", "--command", "cargo", "doc", "--manifest-path", "Cargo.toml"],
             )
             self.assertEqual(run.call_args.kwargs["cwd"], worktree)
+            self.assertEqual(run.call_args.kwargs["env"].get("RUSTDOCFLAGS"), "-D warnings")
             self.assertFalse(run.call_args.kwargs["check"])
             self.assertFalse(run.call_args.kwargs["echo"])
 
