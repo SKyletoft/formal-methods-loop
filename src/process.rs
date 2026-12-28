@@ -297,3 +297,41 @@ mod tests {
 		assert!(started.elapsed() < Duration::from_secs(5));
 	}
 }
+
+#[cfg(test)]
+mod more_tests {
+	use super::*;
+
+	#[test]
+	fn missing_program_is_fatal() {
+		let dir = crate::util::TempDir::new("proc-missing").unwrap();
+		let mut spec = RunSpec::new("definitely-not-a-real-binary-xyz", vec![], dir.path());
+		spec.log_cmd = false;
+		spec.echo = false;
+		let display = Display::new(None);
+		let stop = Arc::new(StopState::new());
+		let err = run_command(spec, &display, None, &stop).unwrap_err();
+		assert!(matches!(err, Error::Fatal(_)), "got: {err}");
+	}
+
+	#[test]
+	fn captures_stdout_and_stderr_without_echo() {
+		let dir = crate::util::TempDir::new("proc-capture").unwrap();
+		let mut spec = RunSpec::new(
+			"sh",
+			vec!["-c".into(), "echo out; echo err >&2; echo more".into()],
+			dir.path(),
+		);
+		spec.log_cmd = false;
+		spec.echo = false;
+		let display = Display::new(None);
+		let stop = Arc::new(StopState::new());
+		let output = run_command(spec, &display, None, &stop).unwrap();
+		assert!(output.success());
+		assert!(output.stdout.contains("out"));
+		assert!(output.stdout.contains("more"));
+		assert!(output.stderr.contains("err"));
+		assert!(!output.timed_out);
+		assert!(!output.stopped);
+	}
+}

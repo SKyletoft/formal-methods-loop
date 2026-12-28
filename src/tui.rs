@@ -310,3 +310,55 @@ mod tests {
 		assert_eq!(grid_dimensions(5), (3, 2));
 	}
 }
+
+#[cfg(test)]
+mod more_tests {
+	use super::*;
+
+	#[test]
+	fn events_open_fill_and_retain_closed_panes() {
+		let mut panes = Vec::new();
+		let mut notice = String::new();
+		for i in 0..8 {
+			handle_event(
+				&mut panes,
+				&mut notice,
+				2,
+				UiEvent::Open {
+					label: format!("task-{i}"),
+					color: i,
+				},
+			);
+			handle_event(
+				&mut panes,
+				&mut notice,
+				2,
+				UiEvent::Line {
+					label: format!("task-{i}"),
+					color: i,
+					text: format!("line-{i}"),
+				},
+			);
+			handle_event(
+				&mut panes,
+				&mut notice,
+				2,
+				UiEvent::Close {
+					label: format!("task-{i}"),
+				},
+			);
+		}
+		// Closed panes are retained for inspection, but old ones are evicted
+		// once the limit (max(6, 2 * max_parallel)) is exceeded.
+		assert_eq!(panes.len(), 6);
+		assert!(panes.iter().all(|p| p.done));
+		handle_event(
+			&mut panes,
+			&mut notice,
+			2,
+			UiEvent::System("first line\nlast line\n".into()),
+		);
+		assert_eq!(notice, "last line");
+		assert_eq!(truncate_chars("abcdef", 3), "abc");
+	}
+}

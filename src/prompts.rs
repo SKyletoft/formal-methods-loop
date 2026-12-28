@@ -166,4 +166,18 @@ mod tests {
 	fn missing_sections_are_reported() {
 		assert!(Prompts::parse("## SPEC_RULE\nx\n").is_err());
 	}
+
+	#[test]
+	fn custom_prompts_file_can_override_embedded_copy() {
+		let dir = crate::util::TempDir::new("prompts-test").unwrap();
+		let path = dir.path().join("custom.md");
+		let mut content = String::from("# title\n\nIgnored intro.\n\n");
+		for name in REQUIRED_PROMPTS {
+			content.push_str(&format!("## {name}\nbody-{name}\n\n"));
+		}
+		std::fs::write(&path, content).unwrap();
+		let prompts = Prompts::load(Some(&path)).unwrap();
+		assert_eq!(prompts.get("SPEC_RULE"), "body-SPEC_RULE");
+		assert!(Prompts::load(Some(&dir.path().join("missing.md"))).is_err());
+	}
 }

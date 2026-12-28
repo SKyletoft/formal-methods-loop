@@ -156,6 +156,102 @@ fn session_args(session_id: Option<&str>, resume: bool, fork_id: Option<&str>) -
 	Vec::new()
 }
 
+fn maki_args(
+	prompt: &str,
+	profile: &str,
+	session_id: Option<&str>,
+	resume: bool,
+	fork_id: Option<&str>,
+	model: Option<&str>,
+) -> Vec<String> {
+	let allowed: std::collections::HashSet<&str> = profile_tools(profile).iter().copied().collect();
+	let allowed_list: Vec<&str> = ALL_TOOLS
+		.iter()
+		.copied()
+		.filter(|t| allowed.contains(t))
+		.collect();
+	let disallowed_list: Vec<&str> = ALL_TOOLS
+		.iter()
+		.copied()
+		.filter(|t| !allowed.contains(t))
+		.collect();
+	let mut args = vec![
+		"--print".to_string(),
+		"--trust".to_string(),
+		"--no-plugins".to_string(),
+		"--exit-on-done".to_string(),
+	];
+	let session = session_args(session_id, resume, fork_id);
+	if session.is_empty() {
+		args.push("--session-id".into());
+		args.push(uuid_v4());
+	} else {
+		args.extend(session);
+	}
+	args.push("--allowed-tools".into());
+	args.push(allowed_list.join(","));
+	args.push("--disallowed-tools".into());
+	args.push(disallowed_list.join(","));
+	if let Some(model) = model {
+		args.push("--model".into());
+		args.push(model.to_string());
+	}
+	args.push("--".into());
+	args.push(prompt.to_string());
+	args
+}
+
+fn claude_args(
+	prompt: &str,
+	profile: &str,
+	thinking: Option<&str>,
+	session_id: Option<&str>,
+	resume: bool,
+	fork_id: Option<&str>,
+	model: Option<&str>,
+) -> (Vec<String>, Vec<(String, String)>) {
+	let spec = claude_model_spec(model).unwrap_or("");
+	let tools = claude_profile_tools(profile);
+	let mut args = vec!["-p".to_string(), "--output-format".into(), "text".into()];
+	let session = session_args(session_id, resume, fork_id);
+	if session.is_empty() {
+		args.push("--no-session-persistence".into());
+	} else {
+		args.extend(session);
+	}
+	if !spec.is_empty() {
+		args.push("--model".into());
+		args.push(spec.to_string());
+	}
+	args.push("--tools".into());
+	args.push(tools.join(","));
+	args.push("--allowedTools".into());
+	args.extend(tools.iter().map(|t| t.to_string()));
+	args.push("--disallowedTools".into());
+	args.push("mcp__*".into());
+	let mut env = Vec::new();
+	match thinking {
+		Some(level) if ["low", "medium", "high", "xhigh", "max"].contains(&level) => {
+			args.push("--effort".into());
+			args.push(level.to_string());
+		}
+		Some("minimal") => {
+			args.push("--effort".into());
+			args.push("low".into());
+		}
+		Some("off") => env.push(("MAX_THINKING_TOKENS".into(), "0".into())),
+		Some(level)
+			if !level.is_empty() && level.chars().all(|c| c.is_ascii_digit()) && level != "0" =>
+		{
+			env.push(("MAX_THINKING_TOKENS".into(), level.to_string()));
+		}
+		_ => {}
+	}
+	args.push("--".into());
+	args.push(prompt.to_string());
+	(args, env)
+}
+
 pub fn trailer_lines(models: &[String]) -> Vec<String> {
 	gitops::co_author_trailers(models)
 }
@@ -432,42 +528,7 @@ impl MakiRuntime {
 		fork_id: Option<&str>,
 		model: Option<&str>,
 	) -> Vec<String> {
-		let allowed: std::collections::HashSet<&str> =
-			profile_tools(profile).iter().copied().collect();
-		let allowed_list: Vec<&str> = ALL_TOOLS
-			.iter()
-			.copied()
-			.filter(|t| allowed.contains(t))
-			.collect();
-		let disallowed_list: Vec<&str> = ALL_TOOLS
-			.iter()
-			.copied()
-			.filter(|t| !allowed.contains(t))
-			.collect();
-		let mut args = vec![
-			"--print".to_string(),
-			"--trust".to_string(),
-			"--no-plugins".to_string(),
-			"--exit-on-done".to_string(),
-		];
-		let session = session_args(session_id, resume, fork_id);
-		if session.is_empty() {
-			args.push("--session-id".into());
-			args.push(uuid_v4());
-		} else {
-			args.extend(session);
-		}
-		args.push("--allowed-tools".into());
-		args.push(allowed_list.join(","));
-		args.push("--disallowed-tools".into());
-		args.push(disallowed_list.join(","));
-		if let Some(model) = model {
-			args.push("--model".into());
-			args.push(model.to_string());
-		}
-		args.push("--".into());
-		args.push(prompt.to_string());
-		args
+		maki_args(prompt, profile, session_id, resume, fork_id, model)
 	}
 
 	fn claude_invocation(
@@ -480,51 +541,17 @@ impl MakiRuntime {
 		fork_id: Option<&str>,
 		model: Option<&str>,
 	) -> (Vec<String>, (Vec<(String, String)>, Vec<String>)) {
-		let spec = claude_model_spec(model).unwrap_or("");
-		let tools = claude_profile_tools(profile);
-		let mut args = vec!["-p".to_string(), "--output-format".into(), "text".into()];
-		let session = session_args(session_id, resume, fork_id);
-		if session.is_empty() {
-			args.push("--no-session-persistence".into());
-		} else {
-			args.extend(session);
-		}
-		if !spec.is_empty() {
-			args.push("--model".into());
-			args.push(spec.to_string());
-		}
-		args.push("--tools".into());
-		args.push(tools.join(","));
-		args.push("--allowedTools".into());
-		args.extend(tools.iter().map(|t| t.to_string()));
-		args.push("--disallowedTools".into());
-		args.push("mcp__*".into());
+		let (args, extra_env) = claude_args(
+			prompt,
+			profile,
+			thinking.or(self.thinking.as_deref()),
+			session_id,
+			resume,
+			fork_id,
+			model,
+		);
 		let mut env = self.claude_env.clone();
-		let thinking_value = thinking.or(self.thinking.as_deref());
-		match thinking_value {
-			Some(level) if ["low", "medium", "high", "xhigh", "max"].contains(&level) => {
-				args.push("--effort".into());
-				args.push(level.to_string());
-			}
-			Some("minimal") => {
-				args.push("--effort".into());
-				args.push("low".into());
-			}
-			Some("off") => {
-				env.0.push(("MAX_THINKING_TOKENS".into(), "0".into()));
-			}
-			Some(level)
-				if !level.is_empty()
-					&& level.chars().all(|c| c.is_ascii_digit())
-					&& level != "0" =>
-			{
-				env.0
-					.push(("MAX_THINKING_TOKENS".into(), level.to_string()));
-			}
-			_ => {}
-		}
-		args.push("--".into());
-		args.push(prompt.to_string());
+		env.0.extend(extra_env);
 		(args, env)
 	}
 
@@ -734,6 +761,160 @@ mod tests {
 		assert_eq!(
 			gitops::model_trailer(None),
 			"Co-authored-by: maki@default <maki@default>"
+		);
+	}
+
+	#[test]
+	fn maki_profile_tool_sets() {
+		fn tool_set(args: &[String], flag: &str) -> std::collections::HashSet<String> {
+			let pos = args.iter().position(|a| a == flag).unwrap();
+			args[pos + 1].split(',').map(|s| s.to_string()).collect()
+		}
+		let plan = maki_args("p", "plan", None, false, None, None);
+		let allowed = tool_set(&plan, "--allowed-tools");
+		let expected_plan: std::collections::HashSet<String> =
+			["index", "read", "grep", "glob", "list", "task", "skill"]
+				.iter()
+				.map(|s| s.to_string())
+				.collect();
+		assert_eq!(allowed, expected_plan);
+		let disallowed = tool_set(&plan, "--disallowed-tools");
+		for expected_disallowed in ["bash", "write", "edit", "code_execution"] {
+			assert!(disallowed.contains(expected_disallowed));
+		}
+		let exec = maki_args("p", "exec", None, false, None, None);
+		assert!(tool_set(&exec, "--allowed-tools").contains("write"));
+		assert!(tool_set(&exec, "--allowed-tools").contains("code_execution"));
+		let check = maki_args("p", "check", None, false, None, None);
+		let allowed_check = tool_set(&check, "--allowed-tools");
+		let expected_check: std::collections::HashSet<String> = [
+			"index", "read", "bash", "grep", "glob", "list", "task", "skill",
+		]
+		.iter()
+		.map(|s| s.to_string())
+		.collect();
+		assert_eq!(allowed_check, expected_check);
+	}
+
+	#[test]
+	fn maki_args_include_trust_model_and_prompt() {
+		let args = maki_args(
+			"do it",
+			"exec",
+			Some("sess"),
+			false,
+			None,
+			Some("openrouter/m"),
+		);
+		assert!(args.contains(&"--trust".into()));
+		assert!(args.contains(&"--no-plugins".into()));
+		assert!(args.contains(&"--exit-on-done".into()));
+		assert_eq!(args[args.len() - 2], "--");
+		assert_eq!(args[args.len() - 1], "do it");
+		let model_pos = args.iter().position(|a| a == "--model").unwrap();
+		assert_eq!(args[model_pos + 1], "openrouter/m");
+		let session_pos = args.iter().position(|a| a == "--session-id").unwrap();
+		assert_eq!(args[session_pos + 1], "sess");
+	}
+
+	#[test]
+	fn claude_args_handle_models_sessions_and_thinking() {
+		let (args, env) = claude_args(
+			"hello",
+			"exec",
+			Some("high"),
+			None,
+			false,
+			None,
+			Some("claude/opus"),
+		);
+		assert!(env.is_empty());
+		assert!(args.contains(&"--no-session-persistence".into()));
+		let model_pos = args.iter().position(|a| a == "--model").unwrap();
+		assert_eq!(args[model_pos + 1], "opus");
+		let effort_pos = args.iter().position(|a| a == "--effort").unwrap();
+		assert_eq!(args[effort_pos + 1], "high");
+		assert!(args.contains(&"--tools".into()));
+		assert!(args.contains(&"--allowedTools".into()));
+		assert_eq!(args.last().unwrap(), "hello");
+
+		let (args_empty_model, _) =
+			claude_args("p", "plan", None, Some("abc"), false, None, Some("claude/"));
+		assert!(!args_empty_model.contains(&"--model".into()));
+		let session_pos = args_empty_model
+			.iter()
+			.position(|a| a == "--session-id")
+			.unwrap();
+		assert_eq!(args_empty_model[session_pos + 1], "abc");
+
+		let (_, env_off) = claude_args("p", "check", Some("off"), None, false, None, None);
+		assert!(env_off.contains(&("MAX_THINKING_TOKENS".into(), "0".into())));
+		let (_, env_num) = claude_args("p", "check", Some("4096"), None, false, None, None);
+		assert!(env_num.contains(&("MAX_THINKING_TOKENS".into(), "4096".into())));
+		let (args_min, _) = claude_args("p", "check", Some("minimal"), None, false, None, None);
+		let pos = args_min.iter().position(|a| a == "--effort").unwrap();
+		assert_eq!(args_min[pos + 1], "low");
+	}
+
+	#[test]
+	fn claude_profile_tool_lists() {
+		let (plan, _) = claude_args("p", "plan", None, None, false, None, None);
+		let tools_pos = plan.iter().position(|a| a == "--tools").unwrap();
+		assert_eq!(plan[tools_pos + 1], "Read,Grep,Glob,Agent,Skill");
+		let (exec, _) = claude_args("p", "exec", None, None, false, None, None);
+		let tools_pos = exec.iter().position(|a| a == "--tools").unwrap();
+		assert_eq!(
+			exec[tools_pos + 1],
+			"Read,Write,Edit,Bash,Grep,Glob,Agent,Skill"
+		);
+		let (check, _) = claude_args("p", "check", None, None, false, None, None);
+		let tools_pos = check.iter().position(|a| a == "--tools").unwrap();
+		assert_eq!(check[tools_pos + 1], "Read,Bash,Grep,Glob,Agent,Skill");
+	}
+
+	#[test]
+	fn hook_adds_all_model_trailers() {
+		let dir = crate::util::TempDir::new("hook-test").unwrap();
+		let hooks = dir.path().join("hooks");
+		let hook_path = build_hook(
+			&[
+				"openrouter/plan-model".to_string(),
+				"claude/impl-model".to_string(),
+			],
+			&hooks,
+		)
+		.unwrap();
+		let content = std::fs::read_to_string(&hook_path).unwrap();
+		assert!(content.contains("Co-authored-by: maki@plan-model <maki@plan-model>"));
+		assert!(content.contains("Co-authored-by: maki@impl-model <maki@impl-model>"));
+		let mode = std::fs::metadata(&hook_path).unwrap().permissions().mode();
+		assert!(mode & 0o111 != 0);
+	}
+
+	#[test]
+	fn git_config_env_extends_existing_count() {
+		let (env, removed) = git_config_env(Path::new("/tmp/hooks"));
+		assert!(removed.is_empty());
+		assert!(
+			env.iter()
+				.any(|(key, value)| key == "GIT_CONFIG_VALUE_0" && value == "/tmp/hooks")
+		);
+		assert!(env.iter().any(|(key, _)| key == "GIT_CONFIG_COUNT"));
+	}
+
+	#[test]
+	fn trailer_lines_deduplicate_models() {
+		let trailers = trailer_lines(&[
+			"openrouter/a/b".to_string(),
+			"openrouter/a/b".to_string(),
+			"claude/c".to_string(),
+		]);
+		assert_eq!(
+			trailers,
+			vec![
+				"Co-authored-by: maki@b <maki@b>",
+				"Co-authored-by: maki@c <maki@c>"
+			]
 		);
 	}
 }

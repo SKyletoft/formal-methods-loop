@@ -265,6 +265,12 @@ mod tests {
 	}
 
 	#[test]
+	fn parses_bare_checkbox_and_skips_empty() {
+		let tasks = parse_task_lines("[ ] bare\n- [ ]\n- [x]   \n- normal bullet\n> [x] quoted\n");
+		assert_eq!(tasks, vec!["bare", "normal bullet", "quoted"]);
+	}
+
+	#[test]
 	fn dedup_and_front_enqueue() {
 		let mut todo = VecDeque::from(vec!["existing".to_string()]);
 		let mut seen = HashSet::from([task_key("existing")]);

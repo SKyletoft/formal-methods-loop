@@ -492,3 +492,218 @@ pub fn delete_branch(root: &Path, branch: &str) -> Result<(), Error> {
 	}
 	Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+	use std::process::Command;
+
+	use crate::util::TempDir;
+
+	fn git_cmd(cwd: &Path, args: &[&str]) -> String {
+		let output = Command::new("git")
+			.args(args)
+			.current_dir(cwd)
+			.env("GIT_CONFIG_NOSYSTEM", "1")
+			.output()
+			.expect("git available");
+		assert!(
+			output.status.success(),
+			"git {:?} failed: {}",
+			args,
+			String::from_utf8_lossy(&output.stderr)
+		);
+		String::from_utf8_lossy(&output.stdout).to_string()
+	}
+
+	fn repo() -> (TempDir, PathBuf) {
+		let tmp = TempDir::new("gitops-test").unwrap();
+		let root = tmp.path().join("repo");
+		std::fs::create_dir_all(root.join("spec")).unwrap();
+		std::fs::create_dir_all(root.join("backend").join("src")).unwrap();
+		std::fs::write(
+			root.join("spec").join("Twitter.agda"),
+			"module Twitter where\n",
+		)
+		.unwrap();
+		std::fs::write(root.join("backend").join("src").join("lib.rs"), "// a\n").unwrap();
+		git_cmd(&root, &["init", "-b", "master"]);
+		git_cmd(&root, &["config", "user.email", "test@example.com"]);
+		git_cmd(&root, &["config", "user.name", "Test"]);
+		git_cmd(&root, &["add", "."]);
+		git_cmd(&root, &["commit", "-m", "initial"]);
+		(tmp, root)
+	}
+
+	#[test]
+	fn worktree_commit_merge_and_cleanup_roundtrip() {
+		let (_tmp, root) = repo();
+		let worktrees = root.join(".worktrees");
+		let (worktree, branch) =
+			ensure_worktree(&root, &worktrees, "Add thing", "master", None).unwrap();
+		std::fs::write(
+			worktree.join("backend").join("src").join("lib.rs"),
+			"// b\n",
+		)
+		.unwrap();
+		let trailers = vec![model_trailer(Some("openrouter/x"))];
+		assert!(commit_if_staged(&worktree, &[], &["-A"], "task: Add thing", &trailers).unwrap());
+		assert!(!commit_if_staged(&worktree, &[], &["-A"], "task: Add thing", &trailers).unwrap());
+		ensure_commit_trailers(&worktree, "master", &trailers).unwrap();
+		merge_ff_only(&root, &branch).unwrap();
+		assert!(
+			std::fs::read_to_string(root.join("backend").join("src").join("lib.rs"))
+				.unwrap()
+				.contains("// b")
+		);
+		remove_worktree(&root, &worktree).unwrap();
+		delete_branch(&root, &branch).unwrap();
+		assert!(!worktree.exists());
+		assert!(
+			!git_raw(
+				&[
+					"show-ref",
+					"--verify",
+					"--quiet",
+					&format!("refs/heads/{branch}")
+				],
+				&root
+			)
+			.unwrap()
+			.success()
+		);
+	}
+
+	#[test]
+	fn missing_trailer_is_added_by_rebase_exec() {
+		let (_tmp, root) = repo();
+		let worktrees = root.join(".worktrees");
+		let (worktree, branch) =
+			ensure_worktree(&root, &worktrees, "Trailer task", "master", None).unwrap();
+		std::fs::write(worktree.join("new.txt"), "x").unwrap();
+		git_cmd(&worktree, &["add", "."]);
+		git_cmd(&worktree, &["commit", "-m", "model commit no trailer"]);
+		let trailers = vec![model_trailer(Some("x/y"))];
+		ensure_commit_trailers(&worktree, "master", &trailers).unwrap();
+		let body = git_text(&["log", "-1", "--format=%B"], &worktree).unwrap();
+		assert!(body.contains("Co-authored-by: maki@y <maki@y>"));
+		merge_ff_only(&root, &branch).unwrap();
+	}
+
+	#[test]
+	fn spec_changes_detects_modified_and_untracked_spec_files() {
+		let (_tmp, root) = repo();
+		let worktrees = root.join(".worktrees");
+		let (worktree, _) =
+			ensure_worktree(&root, &worktrees, "Spec check", "master", None).unwrap();
+		std::fs::write(
+			worktree.join("spec").join("Twitter.agda"),
+			"module Twitter where\nx : Set\n",
+		)
+		.unwrap();
+		let base = merge_base(&worktree, "master").unwrap();
+		let changed = spec_changes(&worktree, &base).unwrap();
+		assert_eq!(changed, vec!["spec/Twitter.agda"]);
+		git_cmd(&worktree, &["reset", "--hard", "HEAD"]);
+		std::fs::write(worktree.join("spec").join("New.agda"), "module New where\n").unwrap();
+		let changed = spec_changes(&worktree, &base).unwrap();
+		assert_eq!(changed, vec!["spec/New.agda"]);
+	}
+
+	#[test]
+	fn ensure_worktree_recreates_stale_worktree_and_branch() {
+		let (_tmp, root) = repo();
+		let worktrees = root.join(".worktrees");
+		let (worktree, _) =
+			ensure_worktree(&root, &worktrees, "Reuse task", "master", None).unwrap();
+		std::fs::write(worktree.join("stale.txt"), "old").unwrap();
+		git_cmd(&worktree, &["add", "."]);
+		git_cmd(&worktree, &["commit", "-m", "stale commit"]);
+		let (rebuilt, _) =
+			ensure_worktree(&root, &worktrees, "Reuse task", "master", None).unwrap();
+		assert!(!rebuilt.join("stale.txt").exists());
+		assert_eq!(
+			git_text(&["rev-parse", "HEAD"], &rebuilt).unwrap(),
+			git_text(&["rev-parse", "master"], &root).unwrap()
+		);
+	}
+
+	#[test]
+	fn diverged_branch_rebases_before_ff_merge() {
+		let (_tmp, root) = repo();
+		let worktrees = root.join(".worktrees");
+		let (worktree, branch) =
+			ensure_worktree(&root, &worktrees, "Rebase task", "master", None).unwrap();
+		std::fs::write(worktree.join("branch.txt"), "branch").unwrap();
+		commit_if_staged(&worktree, &[], &["-A"], "branch work", &[]).unwrap();
+		std::fs::write(root.join("base.txt"), "base").unwrap();
+		git_cmd(&root, &["add", "."]);
+		git_cmd(&root, &["commit", "-m", "base work"]);
+		assert!(merge_ff_only(&root, &branch).is_err());
+		rebase_onto(&worktree, "master").unwrap();
+		merge_ff_only(&root, &branch).unwrap();
+		assert!(root.join("branch.txt").exists());
+		assert!(root.join("base.txt").exists());
+	}
+
+	#[test]
+	fn revert_removes_worktree_and_branch() {
+		let (_tmp, root) = repo();
+		let worktrees = root.join(".worktrees");
+		let (worktree, branch) =
+			ensure_worktree(&root, &worktrees, "Revert task", "master", None).unwrap();
+		std::fs::write(worktree.join("dirty.txt"), "x").unwrap();
+		revert_task_worktree(&root, &worktrees, "Revert task", "master").unwrap();
+		assert!(!worktree.exists());
+		assert!(
+			!git_raw(
+				&[
+					"show-ref",
+					"--verify",
+					"--quiet",
+					&format!("refs/heads/{branch}")
+				],
+				&root
+			)
+			.unwrap()
+			.success()
+		);
+	}
+
+	#[test]
+	fn cargo_manifest_prefers_backend_and_skips_build_dirs() {
+		let tmp = TempDir::new("manifest-test").unwrap();
+		let root = tmp.path();
+		std::fs::write(root.join("Cargo.toml"), "").unwrap();
+		assert_eq!(cargo_manifest(root), Some(root.join("Cargo.toml")));
+		std::fs::remove_file(root.join("Cargo.toml")).unwrap();
+		std::fs::create_dir_all(root.join("backend")).unwrap();
+		std::fs::write(root.join("backend").join("Cargo.toml"), "").unwrap();
+		assert_eq!(
+			cargo_manifest(root),
+			Some(root.join("backend").join("Cargo.toml"))
+		);
+		std::fs::remove_file(root.join("backend").join("Cargo.toml")).unwrap();
+		std::fs::create_dir_all(root.join("target")).unwrap();
+		std::fs::write(root.join("target").join("Cargo.toml"), "").unwrap();
+		std::fs::create_dir_all(root.join("crate-a")).unwrap();
+		std::fs::write(root.join("crate-a").join("Cargo.toml"), "").unwrap();
+		assert_eq!(
+			cargo_manifest(root),
+			Some(root.join("crate-a").join("Cargo.toml"))
+		);
+	}
+
+	#[test]
+	fn clean_root_ignores_todo_and_spec_fix_report() {
+		let (_tmp, root) = repo();
+		std::fs::write(root.join("todo.md"), "- [ ] x\n").unwrap();
+		std::fs::write(root.join("SPEC_FIX.md"), "fix\n").unwrap();
+		ensure_clean_root(&root).unwrap();
+		std::fs::write(root.join("tracked-after-commit.txt"), "x").unwrap();
+		git_cmd(&root, &["add", "."]);
+		git_cmd(&root, &["commit", "-m", "add file"]);
+		std::fs::write(root.join("tracked-after-commit.txt"), "changed").unwrap();
+		assert!(ensure_clean_root(&root).is_err());
+	}
+}

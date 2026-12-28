@@ -193,4 +193,41 @@ mod tests {
 		assert!(parse_args(["--plan-thinking".to_string(), "lots".to_string()]).is_err());
 		assert!(parse_args(["--unknown".to_string()]).is_err());
 	}
+
+	#[test]
+	fn defaults_help_version_prompts_and_numeric_thinking() {
+		let ParseResult::Options(opts) = parse_args(Vec::<String>::new()).unwrap() else {
+			panic!("expected options");
+		};
+		assert_eq!(opts.jobs, DEFAULT_JOBS);
+		assert!(!opts.no_tui);
+		assert!(opts.prompts.is_none());
+
+		assert!(matches!(
+			parse_args(["--help".to_string()]).unwrap(),
+			ParseResult::Help
+		));
+		assert!(matches!(
+			parse_args(["-V".to_string()]).unwrap(),
+			ParseResult::Version
+		));
+
+		let parsed = parse_args([
+			"--thinking".to_string(),
+			"4096".to_string(),
+			"--prompts".to_string(),
+			"/tmp/prompts.md".to_string(),
+			"--jobs=2".to_string(),
+		])
+		.unwrap();
+		let ParseResult::Options(opts) = parsed else {
+			panic!("expected options");
+		};
+		assert_eq!(opts.thinking.as_deref(), Some("4096"));
+		assert_eq!(
+			opts.prompts.as_deref(),
+			Some(std::path::Path::new("/tmp/prompts.md"))
+		);
+		assert_eq!(opts.jobs, 2);
+	}
 }

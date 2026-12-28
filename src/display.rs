@@ -371,3 +371,55 @@ pub fn timestamp() -> String {
 	let (h, m, s) = ((secs / 3600) % 24, (secs / 60) % 60, secs % 60);
 	format!("{h:02}:{m:02}:{s:02}")
 }
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+	use crate::util::TempDir;
+
+	#[test]
+	fn session_status_counts_running_stages_and_results() {
+		let display = Display::new(None);
+		display.reset_stats();
+		{
+			let _stage = display.stage("plan");
+			let _running = display.started_task();
+			let status = display.session_status();
+			assert!(status.contains("running=1"), "status: {status}");
+			assert!(status.contains("plan=1"), "status: {status}");
+			assert!(status.contains("completed=0"), "status: {status}");
+		}
+		display.record_submission_ok();
+		display.record_completed();
+		display.record_reject(true);
+		display.record_reject(false);
+		let status = display.session_status();
+		assert!(status.contains("running=0"), "status: {status}");
+		assert!(status.contains("completed=1"), "status: {status}");
+		assert!(status.contains("aborted=1"), "status: {status}");
+		assert!(status.contains("ok=1"), "status: {status}");
+		assert!(status.contains("retry=1"), "status: {status}");
+		assert!(
+			!status.contains("plan=1"),
+			"stage count should drop: {status}"
+		);
+	}
+
+	#[test]
+	fn task_logger_writes_a_log_file() {
+		let tmp = TempDir::new("display-log").unwrap();
+		let display = Display::new(Some(tmp.path()));
+		let logger = TaskLogger::new(&display, "my task", 1);
+		logger.line("hello\nworld");
+		logger.close();
+		let logs_dir = tmp.path().join(".fmloop").join("logs");
+		let entries: Vec<_> = fs::read_dir(&logs_dir)
+			.unwrap()
+			.filter_map(|e| e.ok())
+			.collect();
+		assert_eq!(entries.len(), 1);
+		let content = fs::read_to_string(entries[0].path()).unwrap();
+		assert!(content.contains("[my task] hello"));
+		assert!(content.contains("[my task] world"));
+	}
+}

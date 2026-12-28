@@ -210,3 +210,42 @@ mod tests {
 		assert_eq!(tail_text("hi", 5), "hi");
 	}
 }
+
+#[cfg(test)]
+mod more_tests {
+	use super::*;
+
+	#[test]
+	fn atomic_write_replaces_content_and_creates_parent() {
+		let dir = TempDir::new("atomic-test").unwrap();
+		let path = dir.path().join("nested").join("file.txt");
+		atomic_write(&path, "one").unwrap();
+		atomic_write(&path, "two").unwrap();
+		assert_eq!(fs::read_to_string(&path).unwrap(), "two");
+		let leftovers: Vec<_> = fs::read_dir(path.parent().unwrap())
+			.unwrap()
+			.filter_map(|e| e.ok())
+			.filter(|e| e.file_name().to_string_lossy().ends_with(".tmp"))
+			.collect();
+		assert!(leftovers.is_empty());
+	}
+
+	#[test]
+	fn copy_tree_excluding_skips_git_target_and_copies_source() {
+		let dir = TempDir::new("copy-test").unwrap();
+		let src = dir.path().join("src");
+		let dst = dir.path().join("dst");
+		fs::create_dir_all(src.join("sub")).unwrap();
+		fs::create_dir_all(src.join(".git")).unwrap();
+		fs::create_dir_all(src.join("target")).unwrap();
+		fs::write(src.join("a.txt"), "a").unwrap();
+		fs::write(src.join("sub").join("b.txt"), "b").unwrap();
+		fs::write(src.join(".git").join("HEAD"), "x").unwrap();
+		fs::write(src.join("target").join("out"), "x").unwrap();
+		copy_tree_excluding(&src, &dst, &["target", ".git"]).unwrap();
+		assert!(dst.join("a.txt").exists());
+		assert!(dst.join("sub").join("b.txt").exists());
+		assert!(!dst.join(".git").exists());
+		assert!(!dst.join("target").exists());
+	}
+}

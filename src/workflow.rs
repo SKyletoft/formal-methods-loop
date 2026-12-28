@@ -1759,6 +1759,10 @@ prompt=""
 for arg in "$@"; do prompt="$arg"; done
 printf '%s\n---\n' "$prompt" >> "$FAKE_MAKI_LOG"
 has() { printf '%s' "$prompt" | grep -qF "$1"; }
+if [ "$FAKE_MODE" = "connection" ]; then
+  echo "API error (503): service unavailable" >&2
+  exit 1
+fi
 if [ "$FAKE_MODE" = "specfix" ] && has "Write basic unit tests and mostly QuickCheck"; then
   echo "SPEC_FIX: the widget property needs a new spec axiom"
   exit 0
@@ -1766,10 +1770,18 @@ fi
 if has "Write a plan for how to implement"; then
   echo "1. do the thing"
 elif has "Does this plan answer every question"; then
-  echo "yes"
+  if [ "$FAKE_MODE" = "reject_split" ]; then echo "no"; else echo "yes"; fi
+elif has "Is it worth giving it one more go"; then
+  echo "no"
 elif has "Explore this repository"; then
   echo "Explored."
 elif has "First quickly check whether this is a pointless task"; then
+  if [ "$FAKE_MODE" = "split" ] && has "Add widget"; then
+    printf '%s\n' "- [ ] part one" "- [ ] part two"
+    exit 0
+  fi
+  if [ "$FAKE_MODE" = "split" ]; then echo "pointless"; exit 0; fi
+  if [ "$FAKE_MODE" = "reject_split" ] && has "smaller part"; then echo "pointless"; exit 0; fi
   echo "yes"
 elif has "This task has failed repeatedly"; then
   echo "- [ ] smaller part"
@@ -1778,7 +1790,12 @@ elif has "Write basic unit tests and mostly QuickCheck"; then
   echo "// test" > backend/tests/new_test.rs
   printf 'module ImplProofs where\nproof : Set\nproof = specThing helper\nhelper : Set\nhelper = Set\n' > backend/ImplProofs.agda
   echo "// stub" > backend/src/lib.rs
-  echo "done"
+  if [ "$FAKE_MODE" = "already" ]; then
+    : > "$FAKE_IMPL_MARKER"
+    echo "ALREADY_IMPLEMENTED"
+  else
+    echo "done"
+  fi
 elif has "Implement this task in Rust"; then
   echo "// implemented" > backend/src/lib.rs
   : > "$FAKE_IMPL_MARKER"
@@ -2003,6 +2020,119 @@ exit 0
 		assert!(log.contains("task: Add widget"));
 		assert!(log.contains("Co-authored-by: maki@default <maki@default>"));
 		assert!(fixture.maki_log.exists());
+	}
+
+	#[test]
+	fn split_task_replaces_task_with_pointless_children() {
+		let _lock = ENV_LOCK.lock().unwrap();
+		let fixture = setup_fixture();
+		let (result, _stop) = run_with_fixture(&fixture, "split");
+		let code = result.unwrap_or_else(|err| panic!("workflow failed: {err}"));
+		assert_eq!(code, 0);
+		let todo = fs::read_to_string(fixture.root.join("todo.md")).unwrap();
+		assert!(todo.contains("- [x] part one"), "todo: {todo}");
+		assert!(todo.contains("- [x] part two"), "todo: {todo}");
+		assert!(!todo.contains("- [ ] Add widget"), "todo: {todo}");
+	}
+
+	#[test]
+	fn rejected_plan_is_split_after_retry_attempts() {
+		let _lock = ENV_LOCK.lock().unwrap();
+		let fixture = setup_fixture();
+		let (result, _stop) = run_with_fixture(&fixture, "reject_split");
+		let code = result.unwrap_or_else(|err| panic!("workflow failed: {err}"));
+		assert_eq!(code, 0);
+		let maki_log = fs::read_to_string(&fixture.maki_log).unwrap();
+		assert!(maki_log.contains("must be split into smaller tasks"));
+		let todo = fs::read_to_string(fixture.root.join("todo.md")).unwrap();
+		assert!(todo.contains("- [x] smaller part"), "todo: {todo}");
+		assert!(!todo.contains("- [x] Add widget"), "todo: {todo}");
+	}
+
+	#[test]
+	fn connection_error_stops_loop_and_requeues_task() {
+		let _lock = ENV_LOCK.lock().unwrap();
+		let fixture = setup_fixture();
+		let (result, stop) = run_with_fixture(&fixture, "connection");
+		let code = result.unwrap_or_else(|err| panic!("workflow failed: {err}"));
+		assert_eq!(code, 0);
+		assert!(
+			stop.message()
+				.unwrap_or_default()
+				.contains("connection issue"),
+			"stop message: {:?}",
+			stop.message()
+		);
+		let todo = fs::read_to_string(fixture.root.join("todo.md")).unwrap();
+		assert!(todo.contains("- [ ] Add widget"), "todo: {todo}");
+		assert!(
+			!fixture.root.join(".worktrees").exists()
+				|| fs::read_dir(fixture.root.join(".worktrees"))
+					.unwrap()
+					.next()
+					.is_none()
+		);
+	}
+
+	#[test]
+	fn already_implemented_reply_skips_implementation_stage() {
+		let _lock = ENV_LOCK.lock().unwrap();
+		let fixture = setup_fixture();
+		let (result, _stop) = run_with_fixture(&fixture, "already");
+		let code = result.unwrap_or_else(|err| panic!("workflow failed: {err}"));
+		assert_eq!(code, 0);
+		let maki_log = fs::read_to_string(&fixture.maki_log).unwrap();
+		assert!(
+			!maki_log.contains("Implement this task in Rust"),
+			"implementation stage should be skipped"
+		);
+		assert!(fixture.fake_marker.exists());
+		let todo = fs::read_to_string(fixture.root.join("todo.md")).unwrap();
+		assert!(todo.contains("- [x] Add widget"), "todo: {todo}");
+	}
+
+	#[test]
+	fn pinned_files_restore_modifications_and_remove_added_files() {
+		let tmp = TempDir::new("pinned-test").unwrap();
+		let root = tmp.path();
+		fs::create_dir_all(root.join("backend").join("tests")).unwrap();
+		fs::write(
+			root.join("backend").join("tests").join("new_test.rs"),
+			"// original",
+		)
+		.unwrap();
+		fs::write(
+			root.join("backend").join("ImplProofs.agda"),
+			"module ImplProofs where\n",
+		)
+		.unwrap();
+		fs::create_dir_all(root.join("spec")).unwrap();
+		fs::write(
+			root.join("spec").join("Twitter.agda"),
+			"module Twitter where\n",
+		)
+		.unwrap();
+		let pinned = PinnedFiles::capture(root).unwrap();
+		fs::write(
+			root.join("backend").join("tests").join("new_test.rs"),
+			"// weakened",
+		)
+		.unwrap();
+		fs::write(
+			root.join("backend").join("tests").join("extra.rs"),
+			"// added",
+		)
+		.unwrap();
+		fs::remove_file(root.join("backend").join("ImplProofs.agda")).unwrap();
+		let message = pinned.verify_and_restore(root).unwrap().unwrap();
+		assert!(message.contains("new_test.rs"));
+		assert!(message.contains("ImplProofs.agda"));
+		assert_eq!(
+			fs::read_to_string(root.join("backend").join("tests").join("new_test.rs")).unwrap(),
+			"// original"
+		);
+		assert!(!root.join("backend").join("tests").join("extra.rs").exists());
+		assert!(root.join("backend").join("ImplProofs.agda").exists());
 	}
 
 	#[test]

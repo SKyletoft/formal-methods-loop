@@ -430,4 +430,88 @@ mod tests {
 		assert_eq!(pragmas.len(), 1);
 		assert!(pragmas[0].contains("allow-unsolved-metas"));
 	}
+
+	#[test]
+	fn postulates_are_flagged_but_spec_is_exempt() {
+		let dir = crate::util::TempDir::new("agda-postulates").unwrap();
+		let root = dir.path();
+		fs::create_dir_all(root.join("spec")).unwrap();
+		fs::write(
+			root.join("spec").join("S.agda"),
+			"module S where\npostulate specThing : Set\n",
+		)
+		.unwrap();
+		fs::write(
+			root.join("Bad.agda"),
+			"module Bad where\nprivate postulate bad : Set\n-- postulate commented out\n",
+		)
+		.unwrap();
+		let violations =
+			postulate_violations(root, &["spec/S.agda".to_string(), "Bad.agda".to_string()])
+				.unwrap();
+		assert_eq!(violations.len(), 1);
+		assert!(violations[0].starts_with("Bad.agda:2:"));
+	}
+
+	#[test]
+	fn more_unsafe_pragmas_and_plain_mentions() {
+		let dir = crate::util::TempDir::new("agda-pragmas").unwrap();
+		let root = dir.path();
+		fs::write(
+			root.join("A.agda"),
+			"{-# NON_TERMINATING #-}\nmodule A where\n",
+		)
+		.unwrap();
+		fs::write(
+			root.join("B.agda"),
+			"-- NON_TERMINATING mentioned in a comment only\nmodule B where\n",
+		)
+		.unwrap();
+		let violations =
+			unsafe_pragma_violations(root, &["A.agda".to_string(), "B.agda".to_string()]).unwrap();
+		assert_eq!(violations.len(), 1);
+		assert!(violations[0].contains("A.agda:1"));
+	}
+}
+
+#[cfg(test)]
+mod more_tests {
+	use super::*;
+
+	#[test]
+	fn agda_items_skip_module_private_and_collect_blocks() {
+		let text = "module M where\nrecord R : Set where\n  field x : Set\ndata D : Set where\n  c : D\nopen import X\nfoo : Set\nfoo = Set\n";
+		let items = agda_items(text);
+		let record = items
+			.iter()
+			.find(|i| i.name.as_deref() == Some("R"))
+			.unwrap();
+		assert!(record.definition);
+		assert!(record.lines.iter().any(|l| l.contains("field x")));
+		assert!(
+			items
+				.iter()
+				.any(|i| i.name.as_deref() == Some("D") && i.definition)
+		);
+		let foo = items
+			.iter()
+			.find(|i| i.name.as_deref() == Some("foo"))
+			.unwrap();
+		assert_eq!(foo.lines.len(), 2);
+	}
+
+	#[test]
+	fn deleted_proof_files_are_not_in_proof_violations() {
+		let dir = crate::util::TempDir::new("agda-deleted").unwrap();
+		let root = dir.path();
+		fs::create_dir_all(root.join("spec")).unwrap();
+		fs::write(
+			root.join("spec").join("S.agda"),
+			"module S where\nspecThing : Set\n",
+		)
+		.unwrap();
+		// Backend proof file is absent from disk: no definitions are reported.
+		let violations = proof_spec_violations(root, &["backend/Gone.agda".to_string()]).unwrap();
+		assert!(violations.is_empty());
+	}
 }

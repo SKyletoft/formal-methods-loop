@@ -257,3 +257,63 @@ pub fn static_check_violations(
 	}
 	Ok(violations)
 }
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+	use std::fs;
+
+	#[test]
+	fn output_and_failed_formatting() {
+		let output = crate::process::ProcessOutput {
+			status: std::process::Command::new("sh")
+				.arg("-c")
+				.arg("exit 1")
+				.status()
+				.unwrap(),
+			stdout: "some stdout".into(),
+			stderr: "some stderr".into(),
+			timed_out: false,
+			stopped: false,
+		};
+		let text = output_text(&output);
+		assert!(text.contains("some stderr"));
+		assert!(text.contains("some stdout"));
+		let message = failed("cargo test", &output, "tests must compile");
+		assert!(message.contains("cargo test failed (tests must compile)"));
+		assert!(message.contains("some stderr"));
+		let long = "x".repeat(OUTPUT_LIMIT + 100);
+		let long_output = crate::process::ProcessOutput {
+			status: std::process::Command::new("sh")
+				.arg("-c")
+				.arg("exit 1")
+				.status()
+				.unwrap(),
+			stdout: long,
+			stderr: String::new(),
+			timed_out: false,
+			stopped: false,
+		};
+		let truncated = failed("cmd", &long_output, "");
+		assert!(truncated.contains("...\n"));
+		assert!(truncated.len() < OUTPUT_LIMIT + 200);
+	}
+
+	#[test]
+	fn finds_nearest_agda_lib_root() {
+		let dir = crate::util::TempDir::new("agda-lib").unwrap();
+		let root = dir.path();
+		fs::create_dir_all(root.join("lib").join("sub")).unwrap();
+		fs::write(root.join("lib").join("foo.agda-lib"), "name: foo\n").unwrap();
+		let nested = root.join("lib").join("sub");
+		std::fs::write(nested.join("X.agda"), "module X where\n").unwrap();
+		assert_eq!(
+			agda_lib_root(root, &nested.join("X.agda")),
+			root.join("lib")
+		);
+		assert_eq!(
+			agda_lib_root(root, &root.join("Other.agda")),
+			root.to_path_buf()
+		);
+	}
+}
