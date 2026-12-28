@@ -1033,19 +1033,19 @@ class RunTaskTests(unittest.IsolatedAsyncioTestCase):
         ):
             await workflow.run_task("task", "master", deque(), set(), [])
 
-        self.assertIn("run=1", seen["triage"])
+        self.assertIn("running=1", seen["triage"])
         self.assertIn("triage=1", seen["triage"])
-        self.assertIn("run=1", seen["explore"])
+        self.assertIn("running=1", seen["explore"])
         self.assertIn("explore=1", seen["explore"])
         self.assertNotIn("triage=", seen["explore"])
-        self.assertIn("run=1", seen["plan"])
+        self.assertIn("running=1", seen["plan"])
         self.assertIn("plan=1", seen["plan"])
         self.assertNotIn("triage=", seen["plan"])
         self.assertNotIn("explore=", seen["plan"])
-        self.assertIn("tests=1", seen["execute"][0])
-        self.assertIn("impl=1", seen["execute"][1])
+        self.assertIn("tests/proofs=1", seen["execute"][0])
+        self.assertIn("implementation=1", seen["execute"][1])
         self.assertIn("finalize=1", seen["finalize"])
-        self.assertIn("run=0", display.session_status())
+        self.assertIn("running=0", display.session_status())
         self.assertTrue(seen["explore_session"])
         self.assertEqual(seen["plan_exploration"], seen["explore_session"])
         self.assertEqual(seen["execute_explorations"], [seen["explore_session"]] * 2)
@@ -1185,10 +1185,10 @@ class RunTaskTests(unittest.IsolatedAsyncioTestCase):
         ):
             await workflow._run_job("task", "master", deque(), set(), [], asyncio.Lock(), 0)
 
-        self.assertIn("run=1", statuses[0])
-        self.assertIn("done=0", statuses[0])
-        self.assertIn("run=0", display.session_status())
-        self.assertIn("done=1", display.session_status())
+        self.assertIn("running=1", statuses[0])
+        self.assertIn("completed=0", statuses[0])
+        self.assertIn("running=0", display.session_status())
+        self.assertIn("completed=1", display.session_status())
 
     async def test_run_job_does_not_count_split_task_as_completed(self):
         async def fake_run_task(*args):

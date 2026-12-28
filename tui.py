@@ -155,7 +155,7 @@ class LoopTui(App):
         status = " ".join(text for text, _ in segments)
         if status != self._status_text:
             self._status_text = status
-            line = Text("loop | ")
+            line = Text("")
             for index, (text, color) in enumerate(segments):
                 if index:
                     line.append(" ")

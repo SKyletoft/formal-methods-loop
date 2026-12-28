@@ -146,7 +146,7 @@ class TuiAppTests(unittest.IsolatedAsyncioTestCase):
                         )
                         self.assertIn("hello one", one_lines)
                         self.assertIn("hello two", two_lines)
-                        self.assertIn("run=1", app._status_text)
+                        self.assertIn("running=1", app._status_text)
                         self.assertIn("plan=1", app._status_text)
                         release.set()
                         for _ in range(50):

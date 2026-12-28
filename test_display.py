@@ -38,11 +38,11 @@ class SessionStatsTests(unittest.TestCase):
             status = display.session_status()
         self.assertRegex(
             status,
-            r"^done=1 aborted=1 elapsed=0:01:01 run=0 ",
+            r"^0:01:01 :: completed=1 aborted=1 running=0 ",
         )
-        self.assertLess(status.index("aborted=1"), status.index("elapsed=0:01:01"))
-        self.assertLess(status.index("elapsed=0:01:01"), status.index("run=0"))
-        self.assertLess(status.index("run=0"), status.index("ok=2"))
+        self.assertLess(status.index("completed=1"), status.index("aborted=1"))
+        self.assertLess(status.index("aborted=1"), status.index("running=0"))
+        self.assertLess(status.index("running=0"), status.index("ok=2"))
         self.assertLess(status.index("ok=2"), status.index("retry=1"))
         self.assertNotIn("pass=", status)
         self.assertNotIn("reject=", status)
@@ -59,10 +59,10 @@ class SessionStatsTests(unittest.TestCase):
                 redirect_stdout(io.StringIO()) as captured,
             ):
                 display.log_session_status()
-        self.assertEqual(segments[0], ("done=1", "green"))
-        self.assertEqual(segments[1], ("aborted=1", "red"))
+        self.assertEqual(segments[2], ("completed=1", "green"))
+        self.assertEqual(segments[3], ("aborted=1", "red"))
         output = captured.getvalue()
-        self.assertIn("\x1b[32mdone=1\x1b[0m", output)
+        self.assertIn("\x1b[32mcompleted=1\x1b[0m", output)
         self.assertIn("\x1b[31maborted=1\x1b[0m", output)
 
     def test_log_session_status_prints_without_newline_and_clears(self):
@@ -71,12 +71,12 @@ class SessionStatsTests(unittest.TestCase):
             patch.object(display, "session_status", return_value="status"),
         ):
             display.log_session_status()
-            self.assertEqual(captured.getvalue(), "[loop] session: status")
+            self.assertEqual(captured.getvalue(), "status")
             display.log("next")
             output = captured.getvalue()
-        spaces = " " * max(len("[loop] session: status"), 120)
+        spaces = " " * max(len("status"), 120)
         self.assertIn(f"\r{spaces}\r[loop] next\n", output)
-        self.assertNotIn("[loop] session: status\n", output)
+        self.assertNotIn("status\n", output)
 
 
 class TaskStageTrackingTests(unittest.TestCase):
@@ -89,19 +89,19 @@ class TaskStageTrackingTests(unittest.TestCase):
     def test_tracks_running_tasks_with_stage_breakdown(self):
         with display.running_task(), display.task_stage("plan"):
             status = display.session_status()
-            self.assertIn("run=1", status)
+            self.assertIn("running=1", status)
             self.assertIn("plan=1", status)
-            self.assertNotIn("impl=", status)
+            self.assertNotIn("implementation=", status)
             with display.task_stage("implementation"):
                 status = display.session_status()
-                self.assertIn("run=1", status)
+                self.assertIn("running=1", status)
                 self.assertNotIn("plan=", status)
-                self.assertIn("impl=1", status)
+                self.assertIn("implementation=1", status)
             self.assertIn("plan=1", display.session_status())
         status = display.session_status()
-        self.assertIn("run=0", status)
+        self.assertIn("running=0", status)
         self.assertNotIn("plan=", status)
-        self.assertNotIn("impl=", status)
+        self.assertNotIn("implementation=", status)
 
     def test_counts_multiple_running_tasks_across_stages(self):
         other_context = contextvars.copy_context()
@@ -111,13 +111,13 @@ class TaskStageTrackingTests(unittest.TestCase):
                     return display.session_status()
 
             status = other_context.run(other_task)
-            self.assertIn("run=2", status)
+            self.assertIn("running=2", status)
             self.assertIn("plan=1", status)
-            self.assertIn("tests=1", status)
+            self.assertIn("tests/proofs=1", status)
             status = display.session_status()
-            self.assertIn("run=1", status)
+            self.assertIn("running=1", status)
             self.assertIn("plan=1", status)
-            self.assertNotIn("tests=", status)
+            self.assertNotIn("tests/proofs=", status)
 
 
 class TaskOutputTests(unittest.TestCase):
@@ -168,13 +168,13 @@ class TaskOutputTests(unittest.TestCase):
                     captured.getvalue(),
                     "[loop] task output: task one\n"
                     "[loop] hello\n"
-                    "[loop] session: status",
+                    "status",
                 )
             output = captured.getvalue()
         self.assertIn("[loop] task output: task one\n", output)
         self.assertIn("[loop] hello\n", output)
         self.assertEqual(output.count("[loop] task output: task one"), 1)
-        self.assertEqual(output.count("[loop] session: status"), 1)
+        self.assertEqual(output.count("status"), 1)
 
     def test_session_status_update_flushes_new_output_only(self):
         with (
@@ -192,7 +192,7 @@ class TaskOutputTests(unittest.TestCase):
         self.assertEqual(output.count("[loop] task output: task one"), 3)
         self.assertLess(output.index("[loop] first"), output.index("[loop] second"))
         self.assertLess(output.index("[loop] second"), output.index("[loop] third"))
-        self.assertEqual(output.count("[loop] session: status"), 2)
+        self.assertEqual(output.count("status"), 2)
 
     def test_session_status_update_flushes_all_active_task_outputs(self):
         with (
@@ -208,7 +208,7 @@ class TaskOutputTests(unittest.TestCase):
             output = captured.getvalue()
         self.assertIn("[loop] task output: task one\n[loop] from one\n", output)
         self.assertIn("[loop] task output: task two\n[loop] from two\n", output)
-        self.assertIn("[loop] session: status", output)
+        self.assertIn("status", output)
 
 
 if __name__ == "__main__":

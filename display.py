@@ -40,15 +40,6 @@ STAGE_ORDER = (
     "recovery",
 )
 STAGE_COUNTS = {stage: 0 for stage in STAGE_ORDER}
-STAGE_LABELS = {
-    "triage": "triage",
-    "explore": "explore",
-    "plan": "plan",
-    "tests/proofs": "tests",
-    "implementation": "impl",
-    "finalize": "finalize",
-    "recovery": "recovery",
-}
 RUNNING_TASKS = 0
 STATUS_WIDTH = 0
 MARKDOWN_FENCE_RE = re.compile(r"^\s{0,3}(```+|~~~+)")
@@ -248,15 +239,16 @@ def session_status():
     hours, remainder = divmod(elapsed, 3600)
     minutes, seconds = divmod(remainder, 60)
     parts = [
-        f"done={SESSION_COMPLETED_TASKS}",
+        f"{hours}:{minutes:02d}:{seconds:02d}",
+        "::",
+        f"completed={SESSION_COMPLETED_TASKS}",
         f"aborted={SESSION_REJECTS_ABORTED}",
-        f"elapsed={hours}:{minutes:02d}:{seconds:02d}",
-        f"run={RUNNING_TASKS}",
+        f"running={RUNNING_TASKS}",
     ]
     for stage in STAGE_ORDER:
         count = STAGE_COUNTS[stage]
         if count:
-            parts.append(f"{STAGE_LABELS[stage]}={count}")
+            parts.append(f"{stage}={count}")
     parts.extend([
         f"ok={SESSION_SUBMISSIONS_OK}",
         f"retry={SESSION_REJECTS_RETRY}",
@@ -272,7 +264,7 @@ def session_status_segments(status=None):
         status = session_status()
     segments = []
     for part in status.split(" "):
-        if part.startswith("done="):
+        if part.startswith("completed="):
             style = "green"
         elif part.startswith("aborted="):
             style = "red"
@@ -301,8 +293,8 @@ def log_session_status():
         return
     status = session_status()
     segments = session_status_segments(status)
-    plain = f"[loop] session: {status}"
-    line = f"[loop] session: {_status_line(segments, color_enabled())}"
+    plain = status
+    line = _status_line(segments, color_enabled())
     with _OUTPUT_LOCK:
         for output in list(_ACTIVE_OUTPUTS):
             output.flush()
