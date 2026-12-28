@@ -15,11 +15,13 @@ from config import DEFAULT_JOBS, EXTRA_ATTEMPTS, MAX_ATTEMPTS, MAX_TRIAGE_FAILUR
 from display import (
     log,
     log_session_status,
+    print_session_status,
     record_completed_task,
     record_reject,
     record_submission_ok,
     reset_session_stats,
     running_task,
+    stdout_is_tty,
     task_output,
     task_stage,
     timestamp,
@@ -629,10 +631,7 @@ async def _status_ticker():
 
 
 def _stdout_is_tty():
-    try:
-        return sys.stdout.isatty()
-    except (AttributeError, OSError, ValueError):
-        return False
+    return stdout_is_tty()
 
 
 async def run_loop_async(watch_input=False, max_parallel=DEFAULT_JOBS):
@@ -743,6 +742,8 @@ async def run_loop_async(watch_input=False, max_parallel=DEFAULT_JOBS):
             ticker.cancel()
             with suppress(asyncio.CancelledError):
                 await ticker
+        if _stdout_is_tty():
+            print_session_status()
 
 
 def run_loop(watch_input=False, max_parallel=DEFAULT_JOBS):

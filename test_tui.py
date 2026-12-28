@@ -198,6 +198,23 @@ class TuiRunCloseReasonTests(unittest.TestCase):
             tui.run(max_parallel=1)
         self.assertEqual(captured.getvalue(), "")
 
+    def test_run_prints_final_status_line_on_exit(self):
+        class TtyStringIO(io.StringIO):
+            def isatty(self):
+                return True
+
+        captured = TtyStringIO()
+        with (
+            patch.object(tui.LoopTui, "run", return_value=None),
+            patch.object(
+                tui.display, "session_status", return_value="status"
+            ),
+            patch.object(tui.display, "color_enabled", return_value=False),
+            redirect_stdout(captured),
+        ):
+            tui.run(max_parallel=1)
+        self.assertTrue(captured.getvalue().endswith("status\n"))
+
     def test_run_prints_full_error_and_reraises_it(self):
         captured = io.StringIO()
 

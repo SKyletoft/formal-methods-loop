@@ -78,6 +78,21 @@ class SessionStatsTests(unittest.TestCase):
         self.assertEqual(output, f"status\r{spaces}\r[loop] next\n")
         self.assertNotIn("status\n", output)
 
+    def test_print_session_status_prints_final_line_with_newline(self):
+        with (
+            redirect_stdout(io.StringIO()) as captured,
+            patch.object(display, "session_status", return_value="status"),
+            patch.object(display, "color_enabled", return_value=False),
+        ):
+            display.log_session_status()
+            display.print_session_status()
+            display.log("next")
+        spaces = " " * len("status")
+        self.assertEqual(
+            captured.getvalue(),
+            f"status\r{spaces}\rstatus\n[loop] next\n",
+        )
+
 
 class TaskStageTrackingTests(unittest.TestCase):
     def setUp(self):

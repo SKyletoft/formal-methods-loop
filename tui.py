@@ -247,10 +247,13 @@ def run(max_parallel=DEFAULT_JOBS):
         interrupted = True
     finally:
         display.set_tui_backend(None)
+    if not interrupted:
+        reason = workflow.close_reason(app.workflow_error)
+        if reason is not None:
+            print(reason, flush=True)
+    if display.stdout_is_tty():
+        display.print_session_status()
     if interrupted:
         return
-    reason = workflow.close_reason(app.workflow_error)
-    if reason is not None:
-        print(reason, flush=True)
     if app.workflow_error is not None:
         raise app.workflow_error

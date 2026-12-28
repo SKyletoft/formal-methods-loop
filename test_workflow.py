@@ -1774,6 +1774,27 @@ class ParallelTests(unittest.IsolatedAsyncioTestCase):
         self.assertGreaterEqual(status.call_count, 2)
         self.assertEqual(done, ["one"])
 
+    async def test_prints_session_status_one_last_time_on_exit(self):
+        class TtyStringIO(io.StringIO):
+            def isatty(self):
+                return True
+
+        todo = deque([])
+        done = []
+
+        with (
+            patch.object(workflow, "current_branch", return_value="master"),
+            patch.object(workflow, "load_todo", return_value=(todo, done)),
+            patch.object(tasks, "save_todo"),
+            patch.object(tasks, "commit_todo"),
+            patch.object(workflow, "idle_tasks", return_value=[]),
+            patch.object(workflow, "log_session_status"),
+            patch.object(workflow, "print_session_status") as final_status,
+            redirect_stdout(TtyStringIO()),
+        ):
+            await workflow.run_loop_async(max_parallel=1)
+        final_status.assert_called_once_with()
+
     async def test_ctrl_d_prints_cancellation_message_before_tasks_finish(self):
         class TtyStringIO(io.StringIO):
             def isatty(self):

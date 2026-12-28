@@ -56,8 +56,15 @@ MARKDOWN_ITALIC_RE = re.compile(
 )
 
 
+def stdout_is_tty():
+    try:
+        return sys.stdout.isatty()
+    except (AttributeError, OSError, ValueError):
+        return False
+
+
 def color_enabled():
-    return sys.stdout.isatty() and not os.environ.get("NO_COLOR")
+    return stdout_is_tty() and not os.environ.get("NO_COLOR")
 
 
 def _clear_status_locked():
@@ -302,6 +309,21 @@ def log_session_status():
         sys.stdout.write(line)
         sys.stdout.flush()
         STATUS_WIDTH = len(plain)
+
+
+def print_session_status():
+    global STATUS_WIDTH
+    backend = _TUI_BACKEND
+    if backend is not None:
+        backend.update_status(session_status())
+        return
+    status = session_status()
+    line = _status_line(session_status_segments(status), color_enabled())
+    with _OUTPUT_LOCK:
+        _clear_status_locked()
+        sys.stdout.write(line + "\n")
+        sys.stdout.flush()
+        STATUS_WIDTH = 0
 
 
 atexit.register(clear_status)
