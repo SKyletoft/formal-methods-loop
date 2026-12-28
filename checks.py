@@ -1,7 +1,5 @@
-import os
-
 from agda import changed_agda_files, postulate_violations
-from gitops import cargo_manifest, run
+from gitops import cargo_manifest, run, rustdoc_env
 
 OUTPUT_LIMIT = 2000
 
@@ -61,7 +59,7 @@ def _rust_violations(worktree, manifest, expect_failing_tests):
         ["nix", "develop", "--command", "cargo", "doc", "--manifest-path", rel],
         cwd=worktree,
         check=False,
-        env={**os.environ, "RUSTDOCFLAGS": "-D warnings"},
+        env=rustdoc_env(),
         echo=False,
     )
     if doc.returncode != 0:

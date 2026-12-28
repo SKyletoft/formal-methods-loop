@@ -1,4 +1,5 @@
 import io
+import os
 import sys
 import tempfile
 import unittest
@@ -101,6 +102,12 @@ class CargoDocsTests(unittest.TestCase):
             self.assertEqual(run.call_args.kwargs["env"].get("RUSTDOCFLAGS"), "-D warnings")
             self.assertFalse(run.call_args.kwargs["check"])
             self.assertFalse(run.call_args.kwargs["echo"])
+
+    def test_rustdoc_env_keeps_existing_env(self):
+        with patch.dict(os.environ, {"RUSTFLAGS": "-C target-cpu=native"}):
+            env = gitops.rustdoc_env()
+        self.assertEqual(env["RUSTDOCFLAGS"], "-D warnings")
+        self.assertEqual(env["RUSTFLAGS"], "-C target-cpu=native")
 
     def test_skips_when_no_manifest(self):
         with tempfile.TemporaryDirectory() as directory:

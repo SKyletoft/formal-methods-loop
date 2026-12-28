@@ -324,6 +324,13 @@ def cargo_manifest(worktree):
     return candidates[0] if candidates else None
 
 
+RUSTDOCFLAGS = "-D warnings"
+
+
+def rustdoc_env():
+    return {**os.environ, "RUSTDOCFLAGS": RUSTDOCFLAGS}
+
+
 def cargo_docs(worktree):
     manifest = cargo_manifest(worktree)
     if manifest is None:
@@ -334,7 +341,7 @@ def cargo_docs(worktree):
         ["nix", "develop", "--command", "cargo", "doc", "--manifest-path", rel],
         cwd=worktree,
         check=False,
-        env={**os.environ, "RUSTDOCFLAGS": "-D warnings"},
+        env=rustdoc_env(),
         echo=False,
     )
     if result.returncode != 0:
