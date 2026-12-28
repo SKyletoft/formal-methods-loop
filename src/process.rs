@@ -254,7 +254,7 @@ pub fn run_command(
 			Ok(None) => {}
 			Err(err) => return Err(Error::Io(err)),
 		}
-		if stop.is_requested() {
+		if stop.is_cancelled() {
 			stopped = true;
 			kill_group(pid, SIGTERM);
 			thread::sleep(Duration::from_millis(100));
@@ -339,13 +339,13 @@ mod tests {
 	}
 
 	#[test]
-	fn stop_request_interrupts_running_command() {
+	fn cancel_interrupts_running_command() {
 		let dir = crate::util::TempDir::new("proc-stop").unwrap();
 		let stop = Arc::new(StopState::new());
 		let stop_thread = stop.clone();
 		thread::spawn(move || {
 			thread::sleep(Duration::from_millis(150));
-			stop_thread.request(None);
+			stop_thread.cancel(None);
 		});
 		let mut spec = RunSpec::new("sh", vec!["-c".into(), "sleep 30".into()], dir.path());
 		spec.timeout = None;
@@ -453,5 +453,36 @@ mod streaming_tests {
 			started.elapsed()
 		);
 		let _ = handle.join();
+	}
+}
+
+#[cfg(test)]
+mod graceful_stop_tests {
+	use super::*;
+	use std::time::Instant;
+
+	#[test]
+	fn graceful_stop_lets_running_command_finish() {
+		let dir = crate::util::TempDir::new("proc-graceful").unwrap();
+		let stop = Arc::new(StopState::new());
+		let stop_thread = stop.clone();
+		thread::spawn(move || {
+			thread::sleep(Duration::from_millis(50));
+			stop_thread.request(None);
+		});
+		let mut spec = RunSpec::new(
+			"sh",
+			vec!["-c".into(), "sleep 0.2; echo finished".into()],
+			dir.path(),
+		);
+		spec.log_cmd = false;
+		spec.echo = false;
+		let display = Display::new(None);
+		let started = Instant::now();
+		let output = run_command(spec, &display, None, &stop).unwrap();
+		assert!(output.success());
+		assert!(output.stdout.contains("finished"));
+		assert!(!output.stopped);
+		assert!(started.elapsed() >= Duration::from_millis(150));
 	}
 }

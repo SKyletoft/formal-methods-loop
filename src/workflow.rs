@@ -338,7 +338,7 @@ pub fn run_loop(ctx: Context) -> Result<i32, Error> {
 					ctx.display.system(&format!("task: {task}"));
 					if let Err(err) = gitops::check_base_branch(&ctx.paths.root, &ctx.base_branch) {
 						fatal = Some(err);
-						ctx.stop.request(Some("fatal error; stopping".into()));
+						ctx.stop.cancel(Some("fatal error; stopping".into()));
 						break;
 					}
 					let task_for_thread = task.clone();
@@ -369,7 +369,7 @@ pub fn run_loop(ctx: Context) -> Result<i32, Error> {
 					Err(err) => {
 						if let Err(fatal_err) = recover_error(&ctx, &task, err) {
 							fatal = Some(fatal_err);
-							ctx.stop.request(Some("fatal error; stopping".into()));
+							ctx.stop.cancel(Some("fatal error; stopping".into()));
 						}
 					}
 				}
@@ -429,7 +429,7 @@ pub fn run_loop(ctx: Context) -> Result<i32, Error> {
 		// Drain workers. If a fatal error stopped us, request stop so workers
 		// unwind promptly, then join them all.
 		if fatal.is_some() {
-			ctx.stop.request(Some("fatal error; stopping".into()));
+			ctx.stop.cancel(Some("fatal error; stopping".into()));
 		}
 		while let Some((task, handle)) = running.pop() {
 			let result = match handle.join() {
@@ -671,7 +671,7 @@ fn run_task(ctx: &Context, task: &str, logger: &TaskLogger) -> Result<JobOutcome
 		let _stage = ctx.display.stage("triage");
 		triage_task(ctx, task, false)?
 	};
-	if ctx.stop.is_requested() {
+	if ctx.stop.is_cancelled() {
 		return Err(Error::Stopped);
 	}
 	match triage {
@@ -922,7 +922,7 @@ fn execute_and_review(
 	let mut attempt = 0usize;
 	while attempt < limit {
 		attempt += 1;
-		if ctx.stop.is_requested() {
+		if ctx.stop.is_cancelled() {
 			return Err(Error::Stopped);
 		}
 		logger.line(&format!("{}: attempt {attempt}/{limit}", req.label));
@@ -960,7 +960,7 @@ fn execute_and_review(
 			&ctx.display,
 			&ctx.stop,
 		)?;
-		if ctx.stop.is_requested() {
+		if ctx.stop.is_cancelled() {
 			return Err(Error::Stopped);
 		}
 		if spec_fix_marker(&output) {
@@ -1101,7 +1101,7 @@ fn execute_and_review(
 				)
 			};
 			let verdict = ask_decision(ctx, &state_prompt, "accept", "reject", &mut ask)?;
-			if ctx.stop.is_requested() {
+			if ctx.stop.is_cancelled() {
 				return Err(Error::Stopped);
 			}
 			if verdict.as_deref() == Some("accept") {
@@ -1179,7 +1179,7 @@ fn plan_task(
 	let plan_session = crate::util::uuid_v4();
 	while attempt < limit {
 		attempt += 1;
-		if ctx.stop.is_requested() {
+		if ctx.stop.is_cancelled() {
 			return Err(Error::Stopped);
 		}
 		let mut prompt = ctx.prompts.render("PLAN", &[("task", task)]);
@@ -1298,7 +1298,7 @@ fn plan_task(
 fn triage_task(ctx: &Context, task: &str, split_required: bool) -> Result<TriageOutcome, Error> {
 	let mut previous = String::new();
 	for attempt in 1..=MAX_ATTEMPTS {
-		if ctx.stop.is_requested() {
+		if ctx.stop.is_cancelled() {
 			return Err(Error::Stopped);
 		}
 		let mut prompt = if split_required {
@@ -1359,7 +1359,7 @@ fn ask_decision(
 ) -> Result<Option<String>, Error> {
 	let mut previous = String::new();
 	for attempt in 1..=MAX_ATTEMPTS {
-		if ctx.stop.is_requested() {
+		if ctx.stop.is_cancelled() {
 			return Err(Error::Stopped);
 		}
 		let mut question = prompt.to_string();
@@ -1478,7 +1478,7 @@ fn finalize(
 }
 
 fn idle_tasks(ctx: &Context) -> Result<Vec<String>, Error> {
-	if ctx.stop.is_requested() {
+	if ctx.stop.is_cancelled() {
 		return Err(Error::Stopped);
 	}
 	let copy = idle_copy(&ctx.paths.root)?;
@@ -1500,7 +1500,7 @@ fn idle_tasks(ctx: &Context) -> Result<Vec<String>, Error> {
 		&ctx.stop,
 	)?;
 	let mut tasks = tasks::parse_task_lines(&benchmark);
-	if ctx.stop.is_requested() {
+	if ctx.stop.is_cancelled() {
 		return Err(Error::Stopped);
 	}
 	let spec_prompt = ctx.prompts.render(
@@ -1795,6 +1795,7 @@ elif has "Write basic unit tests and mostly QuickCheck"; then
   echo "// test" > backend/tests/new_test.rs
   printf 'module ImplProofs where\nproof : Set\nproof = specThing helper\nhelper : Set\nhelper = Set\n' > backend/ImplProofs.agda
   echo "// stub" > backend/src/lib.rs
+  if [ "$FAKE_MODE" = "slowstop" ]; then : > "$FAKE_STAGE_MARKER"; sleep 0.4; fi
   if [ "$FAKE_MODE" = "already" ]; then
     : > "$FAKE_IMPL_MARKER"
     echo "ALREADY_IMPLEMENTED"
@@ -1934,13 +1935,13 @@ exit 0
 		}
 	}
 
-	fn run_with_fixture(fixture: &Fixture, mode: &str) -> (Result<i32, Error>, Arc<StopState>) {
+	fn with_env(fixture: &Fixture, mode: &str) -> EnvGuard {
 		let path = format!(
 			"{}:{}",
 			fixture.bin.display(),
 			std::env::var("PATH").unwrap_or_default()
 		);
-		let _env = EnvGuard::set(&[
+		EnvGuard::set(&[
 			("PATH", path),
 			("FAKE_MAKI_LOG", fixture.maki_log.display().to_string()),
 			(
@@ -1956,10 +1957,17 @@ exit 0
 				fixture.fake_marker.display().to_string(),
 			),
 			("FAKE_MODE", mode.to_string()),
+			(
+				"FAKE_STAGE_MARKER",
+				fixture.root.join(".fake-stage").display().to_string(),
+			),
 			("HOME", fixture.home.display().to_string()),
 			("OPENROUTER_API_KEY", "test-key".to_string()),
 			("NO_COLOR", "1".to_string()),
-		]);
+		])
+	}
+
+	fn make_context(fixture: &Fixture) -> (Context, Arc<StopState>) {
 		let options = Options {
 			jobs: 1,
 			..Default::default()
@@ -1978,7 +1986,49 @@ exit 0
 		)
 		.unwrap();
 		preflight(&ctx).unwrap();
+		(ctx, stop)
+	}
+
+	fn run_with_fixture(fixture: &Fixture, mode: &str) -> (Result<i32, Error>, Arc<StopState>) {
+		let _env = with_env(fixture, mode);
+		let (ctx, stop) = make_context(fixture);
 		(run_loop(ctx), stop)
+	}
+
+	#[test]
+	fn graceful_stop_waits_for_current_task_to_finish() {
+		let _lock = ENV_LOCK.lock().unwrap();
+		let fixture = setup_fixture();
+		let _env = with_env(&fixture, "slowstop");
+		let (ctx, stop) = make_context(&fixture);
+		let stop_clone = stop.clone();
+		let handle = thread::spawn(move || run_loop(ctx));
+		let marker = fixture.root.join(".fake-stage");
+		let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+		while !marker.exists() && std::time::Instant::now() < deadline {
+			thread::sleep(std::time::Duration::from_millis(20));
+		}
+		assert!(marker.exists(), "slow stage did not start");
+		// This is what Ctrl-D does: stop dispatching new tasks, but let the
+		// currently running task finish.
+		stop_clone.request(None);
+		let code = handle
+			.join()
+			.unwrap()
+			.unwrap_or_else(|err| panic!("workflow failed: {err}"));
+		assert_eq!(code, 0);
+		let todo = fs::read_to_string(fixture.root.join("todo.md")).unwrap();
+		assert!(
+			todo.contains("- [x] Add widget"),
+			"current task must finish and merge: {todo}"
+		);
+		assert!(
+			fixture.fake_marker.exists(),
+			"implementation stage must run"
+		);
+		let lib =
+			fs::read_to_string(fixture.root.join("backend").join("src").join("lib.rs")).unwrap();
+		assert!(lib.contains("// implemented"));
 	}
 
 	#[test]

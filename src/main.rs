@@ -24,7 +24,7 @@ use maki::MakiRuntime;
 use prompts::Prompts;
 use workflow::Context;
 
-fn start_stdin_watcher(stop: Arc<StopState>) {
+fn start_stdin_watcher(stop: Arc<StopState>, display: Display) {
 	if !std::io::stdin().is_terminal() {
 		return;
 	}
@@ -36,6 +36,7 @@ fn start_stdin_watcher(stop: Arc<StopState>) {
 			match stdin.read(&mut buf) {
 				Ok(0) => {
 					stop.request(None);
+					display.system("exit requested; stopping after current tasks");
 					return;
 				}
 				Ok(_) => {
@@ -50,7 +51,7 @@ fn start_stdin_watcher(stop: Arc<StopState>) {
 }
 
 fn run_headless(ctx: Context) -> Result<i32, Error> {
-	start_stdin_watcher(ctx.stop.clone());
+	start_stdin_watcher(ctx.stop.clone(), ctx.display.clone());
 	let result = workflow::run_loop(ctx);
 	Ok(result?)
 }

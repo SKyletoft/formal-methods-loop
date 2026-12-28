@@ -86,6 +86,7 @@ pub fn api_error_issue(text: &str) -> bool {
 #[derive(Debug, Default)]
 pub struct StopState {
 	requested: AtomicBool,
+	cancelled: AtomicBool,
 	message: Mutex<Option<String>>,
 }
 
@@ -94,19 +95,37 @@ impl StopState {
 		Self::default()
 	}
 
+	/// Request a graceful stop: finish the current task, do not start new ones.
 	pub fn request(&self, message: Option<String>) {
 		let first = !self.requested.swap(true, Ordering::SeqCst);
 		if first {
-			if let Some(message) = message {
-				if let Ok(mut guard) = self.message.lock() {
-					*guard = Some(message);
-				}
+			self.set_message(message);
+		}
+	}
+
+	/// Request an immediate cancellation: also interrupt running commands.
+	pub fn cancel(&self, message: Option<String>) {
+		self.cancelled.store(true, Ordering::SeqCst);
+		self.requested.store(true, Ordering::SeqCst);
+		self.set_message(message);
+	}
+
+	fn set_message(&self, message: Option<String>) {
+		if let Some(message) = message {
+			if let Ok(mut guard) = self.message.lock() {
+				*guard = Some(message);
 			}
 		}
 	}
 
+	/// True when stopping gracefully or immediately.
 	pub fn is_requested(&self) -> bool {
 		self.requested.load(Ordering::SeqCst) || signal_received()
+	}
+
+	/// True only for immediate cancellation (fatal error / hard stop).
+	pub fn is_cancelled(&self) -> bool {
+		self.cancelled.load(Ordering::SeqCst)
 	}
 
 	pub fn message(&self) -> Option<String> {
@@ -150,4 +169,23 @@ pub fn close_reason(stop: &StopState, error: Option<&Error>) -> Option<String> {
 		return None;
 	}
 	Some("no tasks remaining".to_string())
+}
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+
+	#[test]
+	fn graceful_stop_does_not_cancel_but_cancel_does() {
+		let stop = StopState::new();
+		assert!(!stop.is_requested());
+		assert!(!stop.is_cancelled());
+		stop.request(Some("bye".into()));
+		assert!(stop.is_requested());
+		assert!(!stop.is_cancelled());
+		assert_eq!(stop.message().as_deref(), Some("bye"));
+		stop.cancel(Some("fatal".into()));
+		assert!(stop.is_cancelled());
+		assert!(stop.is_requested());
+	}
 }

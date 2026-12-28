@@ -234,7 +234,7 @@ pub fn static_check_violations(
 	logger: &TaskLogger,
 	stop: &Arc<StopState>,
 ) -> Result<Vec<String>, Error> {
-	if stop.is_requested() {
+	if stop.is_cancelled() {
 		return Err(Error::Stopped);
 	}
 	let mut violations = Vec::new();
@@ -247,7 +247,7 @@ pub fn static_check_violations(
 			stop,
 		)?);
 	}
-	if stop.is_requested() {
+	if stop.is_cancelled() {
 		return Err(Error::Stopped);
 	}
 	violations.extend(agda_violations(req.worktree, req.base_sha, logger, stop)?);

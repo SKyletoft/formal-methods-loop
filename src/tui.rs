@@ -305,7 +305,7 @@ pub fn run(ctx: Context) -> Result<i32, Error> {
 						match key.code {
 							KeyCode::Char('d') | KeyCode::Char('c') => {
 								stop.request(None);
-								notice = "exit requested; stopping".to_string();
+								notice = "exit requested; stopping after current task".to_string();
 							}
 							_ => {}
 						}
